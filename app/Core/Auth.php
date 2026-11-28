@@ -80,10 +80,20 @@ final class Auth
 
     public static function requireAuth(): array
     {
-        $user = self::user();
-        if ($user === null) {
-            Response::error('Sesi berakhir atau belum login. Silakan login terlebih dahulu.', 401);
-        }
-        return $user;
+        // LOGIN DIKOMENTARI - langsung pakai user default
+        // $user = self::user();
+        // if ($user === null) {
+        //     Response::error('Sesi berakhir atau belum login. Silakan login terlebih dahulu.', 401);
+        // }
+        // return $user;
+
+        return [
+            'id'           => 1,
+            'name'         => 'Roni (Owner)',
+            'email'        => 'admin@aioffice.local',
+            'role'         => 'owner',
+            'avatar_color' => '#f5b94a',
+            'is_active'    => 1,
+        ];
     }
 }

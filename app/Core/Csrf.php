@@ -14,17 +14,18 @@ final class Csrf
 
     public static function verify(): void
     {
-        $method = Request::method();
-        if (in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
-            return;
-        }
+        // CSRF DIKOMENTARI - bypass untuk mode tanpa login
+        return;
 
-        Auth::startSession();
-        $sessionToken = $_SESSION['csrf_token'] ?? '';
-        $headerToken = Request::header('X-CSRF-Token') ?? '';
-
-        if ($sessionToken === '' || $headerToken === '' || !hash_equals($sessionToken, $headerToken)) {
-            Response::error('CSRF token tidak valid atau kedaluwarsa. Muat ulang halaman.', 403);
-        }
+        // $method = Request::method();
+        // if (in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)) {
+        //     return;
+        // }
+        // Auth::startSession();
+        // $sessionToken = $_SESSION['csrf_token'] ?? '';
+        // $headerToken = Request::header('X-CSRF-Token') ?? '';
+        // if ($sessionToken === '' || $headerToken === '' || !hash_equals($sessionToken, $headerToken)) {
+        //     Response::error('CSRF token tidak valid atau kedaluwarsa. Muat ulang halaman.', 403);
+        // }
     }
 }

@@ -6,14 +6,15 @@ import ChatView from './components/ChatView';
 import WorkspaceApprovalsView from './components/WorkspaceApprovalsView';
 
 const NAV_ITEMS = [
-  ['office', 'Kantor AI'],
-  ['chat', 'AI Chat'],
+  ['office', 'Kantor'],
+  ['chat', 'Chat'],
   ['settings', 'Settings'],
 ];
 
 export default function App() {
-  const [user, setUser] = useState(null);
-  const [authChecked, setAuthChecked] = useState(false);
+  // LOGIN DIKOMENTARI - langsung masuk tanpa login
+  const [user, setUser] = useState({ id: 1, name: 'Roni (Owner)', role: 'owner', email: 'admin@aioffice.local', avatar_color: '#f5b94a' });
+  const [authChecked, setAuthChecked] = useState(true);
   const [tab, setTab] = useState('office');
   const [dashboard, setDashboard] = useState(null);
   const [employees, setEmployees] = useState([]);
@@ -35,23 +36,23 @@ export default function App() {
     }
   }
 
-  useEffect(() => {
-    apiFetch('/auth/me')
-      .then((res) => {
-        if (res.data?.csrf_token) setCsrfToken(res.data.csrf_token);
-        if (res.data?.authenticated) {
-          setUser(res.data.user);
-        }
-      })
-      .catch(() => {})
-      .finally(() => setAuthChecked(true));
-  }, []);
+  // LOGIN DIKOMENTARI - langsung masuk tanpa login
+  // useEffect(() => {
+  //   apiFetch('/auth/me')
+  //     .then((res) => {
+  //       if (res.data?.csrf_token) setCsrfToken(res.data.csrf_token);
+  //       if (res.data?.authenticated) {
+  //         setUser(res.data.user);
+  //       }
+  //     })
+  //     .catch(() => {})
+  //     .finally(() => setAuthChecked(true));
+  // }, []);
 
   useEffect(() => {
-    if (user) {
-      loadCoreData();
-    }
-  }, [user]);
+    // LOGIN DIKOMENTARI - langsung load data tanpa cek user
+    loadCoreData();
+  }, []);
 
   async function handleLogout() {
     try {
@@ -65,7 +66,7 @@ export default function App() {
   if (!authChecked) {
     return (
       <div className="login-wrap">
-        <div className="card">Memuat Kantor AI...</div>
+        <div className="card">Memuat Kantor...</div>
       </div>
     );
   }
@@ -79,7 +80,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <div>
-            <h1>Kantor AI — Studio Roni</h1>
+            <h1>Kantor — Studio Roni</h1>
             <small>Login sebagai {user.name} ({user.role})</small>
           </div>
         </div>
@@ -108,11 +109,11 @@ export default function App() {
       )}
 
       {tab === 'chat' && (
-        <ChatView employees={employees} initialEmployeeId={chatEmpId} notify={notify} />
+        <ChatView employees={employees} initialEmployeeId={chatEmpId} onRefresh={loadCoreData} notify={notify} />
       )}
 
       {tab === 'settings' && (
-        <WorkspaceApprovalsView mode="settings" notify={notify} />
+        <WorkspaceApprovalsView mode="settings" onRefresh={loadCoreData} notify={notify} />
       )}
 
       {toast && <div className={`toast ${toast.isErr ? 'err' : ''}`}>{toast.msg}</div>}

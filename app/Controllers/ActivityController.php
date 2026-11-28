@@ -48,6 +48,17 @@ final class SettingsController
         ]);
     }
 
+    public static function models(): void
+    {
+        Auth::requireAuth();
+        $list = GeminiService::listModels();
+        Response::ok([
+            'default_model' => GeminiService::defaultModel(),
+            'source' => $list['source'],
+            'models' => $list['models'],
+        ]);
+    }
+
     public static function update(): void
     {
         $user = Auth::requireAuth();
@@ -58,23 +69,36 @@ final class SettingsController
         $stmt = $pdo->prepare('UPDATE app_settings SET setting_value = ? WHERE setting_key = ?');
         foreach ($allowed as $key) {
             if (array_key_exists($key, $data)) {
-                $stmt->execute([(string) $data[$key], $key]);
+                $val = $key === 'default_gemini_model'
+                    ? Validator::requireString($data, 'default_gemini_model', 2, 80)
+                    : (string) $data[$key];
+                $stmt->execute([$val, $key]);
             }
         }
+
+        if (!empty($data['apply_to_all_employees']) && array_key_exists('default_gemini_model', $data)) {
+            $newModel = Validator::requireString($data, 'default_gemini_model', 2, 80);
+            $pdo->prepare('UPDATE ai_employees SET gemini_model = ? WHERE deleted_at IS NULL')->execute([$newModel]);
+            ActivityLogger::log('settings_updated', "Model default diubah ke {$newModel} dan diterapkan ke semua AI Employee.", (int) $user['id']);
+            Response::ok(['default_model' => $newModel, 'applied_to_all' => true], 'Model default disimpan & diterapkan ke semua agent.');
+        }
+
         ActivityLogger::log('settings_updated', 'Pengaturan aplikasi diperbarui.', (int) $user['id']);
-        Response::ok(null, 'Pengaturan disimpan.');
+        Response::ok(['default_model' => GeminiService::defaultModel()], 'Pengaturan disimpan.');
     }
 
     public static function testGemini(): void
     {
         Auth::requireAuth();
-        $res = GeminiService::testConnection();
+        $data = Request::json();
+        $model = Validator::optionalString($data, 'model', 80);
+        $res = GeminiService::testConnection($model);
         if (!$res['ok']) {
             Response::error($res['error'] ?? 'Koneksi Gemini gagal.', 502);
         }
         Response::ok([
             'reply' => $res['text'],
-            'model' => GeminiService::defaultModel(),
+            'model' => $model ?: GeminiService::defaultModel(),
             'latency_ms' => $res['latency_ms'],
             'tokens' => $res['total_tokens'],
         ], 'Koneksi Gemini API berhasil!');

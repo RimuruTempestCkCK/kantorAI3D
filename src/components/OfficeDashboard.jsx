@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { apiFetch } from '../api/client';
 import IsometricOffice from './IsometricOffice';
+import ModelSelector, { useGeminiModels } from './ModelSelector';
 
 const STATUS_LABEL = {
   working: ['Bekerja', '#3ddc97'],
@@ -106,6 +107,7 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
   const [newName, setNewName]         = useState('');
   const [newRole, setNewRole]         = useState('');
   const [adding, setAdding]           = useState(false);
+  const { models: availableModels }   = useGeminiModels();
 
   const threadRef = useRef(null);
   const selected = employees.find((e) => e.id === selectedId) || null;
@@ -127,7 +129,7 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
   /* Inject placeholder "thinking" cards for every agent, then stream responses in */
   const runDiscussionRound = useCallback(async (activeTopic, currentHistory, mode) => {
     const activeAgents = employees.filter((e) => Number(e.is_active) !== 0);
-    if (!activeAgents.length) { notify('Tidak ada AI Employee aktif.', true); return; }
+    if (!activeAgents.length) { notify('Tidak ada anggota tim yang aktif.', true); return; }
 
     setRunning(true);
 
@@ -235,7 +237,7 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
     try {
       await apiFetch('/employees', { method: 'POST', body: JSON.stringify({ name: newName.trim(), role_title: newRole.trim() || 'AI Specialist' }) });
       setNewName(''); setNewRole('');
-      notify('AI Employee baru bergabung!');
+      notify('Anggota tim baru bergabung!');
       await onRefresh();
     } catch (err) { notify(err.message, true); }
     finally { setAdding(false); }
@@ -293,7 +295,7 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
 
             {thread.length === 0 ? (
               <p className="hint" style={{ marginTop: 8 }}>
-                Ketik instruksi singkat di kanan lalu klik <b>▶ Mulai Diskusi Tim AI</b>. Setiap anggota tim langsung merespons secara real-time, satu per satu.
+                Ketik instruksi singkat di kanan lalu klik <b>▶ Mulai Diskusi Tim</b>. Setiap anggota tim langsung merespons secara real-time, satu per satu.
               </p>
             ) : (
               <>
@@ -345,14 +347,14 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
             />
             <div className="row">
               <button onClick={handleStartTopic} disabled={running || !instruction.trim()}>
-                {running ? `Tim Berdiskusi (${workingCount})...` : '▶ Mulai Diskusi Tim AI'}
+                {running ? `Tim Berdiskusi (${workingCount})...` : '▶ Mulai Diskusi Tim'}
               </button>
             </div>
             <p className="hint" style={{ marginTop: 6 }}>Ctrl+Enter untuk kirim cepat</p>
           </div>
 
           <div className="card">
-            <h3>Tim AI ({liveEmployees.length})</h3>
+            <h3>Tim ({liveEmployees.length})</h3>
             <div className="list">
               {liveEmployees.map((a) => {
                 const st = STATUS_LABEL[a.status] || STATUS_LABEL.idle;
@@ -381,7 +383,12 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
                   <select value={selected.status} onChange={(e) => handleUpdateEmployee('status', e.target.value)}>
                     {Object.entries(STATUS_LABEL).map(([k, v]) => <option key={k} value={k}>{v[0]}</option>)}
                   </select>
-                  <input value={selected.gemini_model} onChange={(e) => handleUpdateEmployee('gemini_model', e.target.value)} placeholder="gemini-3.5-flash-lite" />
+                  <ModelSelector
+                    value={selected.gemini_model}
+                    models={availableModels}
+                    onChange={(val) => handleUpdateEmployee('gemini_model', val)}
+                    ariaLabel="Model Gemini Agent"
+                  />
                 </div>
                 {Number(selected.is_manager) !== 1 && (
                   <div className="row">
@@ -393,7 +400,7 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
           </div>
 
           <div className="card">
-            <h3>Tambah AI Employee</h3>
+            <h3>Tambah Anggota Tim</h3>
             <div className="row" style={{ marginTop: 0 }}>
               <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Nama" />
               <input value={newRole} onChange={(e) => setNewRole(e.target.value)} placeholder="Peran" />

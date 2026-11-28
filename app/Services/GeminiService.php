@@ -13,7 +13,116 @@ final class GeminiService
 
     public static function defaultModel(): string
     {
+        try {
+            $pdo = Database::connection();
+            $val = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'default_gemini_model' LIMIT 1")->fetchColumn();
+            if (is_string($val) && trim($val) !== '') {
+                return trim($val);
+            }
+        } catch (Throwable $e) {
+            // Fall back to .env config when database is unavailable
+        }
         return Config::get('GEMINI_MODEL', 'gemini-2.5-flash') ?: 'gemini-2.5-flash';
+    }
+
+    /**
+     * Curated fallback list of Gemini models when API listing is unavailable.
+     *
+     * @return array<int, array{id:string, name:string}>
+     */
+    public static function presetModels(): array
+    {
+        return [
+            ['id' => 'gemini-2.5-flash', 'name' => 'Gemini 2.5 Flash'],
+            ['id' => 'gemini-2.5-pro', 'name' => 'Gemini 2.5 Pro'],
+            ['id' => 'gemini-2.5-flash-lite', 'name' => 'Gemini 2.5 Flash Lite'],
+            ['id' => 'gemini-2.0-flash', 'name' => 'Gemini 2.0 Flash'],
+            ['id' => 'gemini-flash-latest', 'name' => 'Gemini Flash Latest'],
+            ['id' => 'gemini-pro-latest', 'name' => 'Gemini Pro Latest'],
+        ];
+    }
+
+    /**
+     * Fetch available generateContent models from Gemini API with preset fallback.
+     *
+     * @return array{source:string, models:array<int, array{id:string, name:string}>}
+     */
+    public static function listModels(): array
+    {
+        $presets = self::presetModels();
+        if (!self::isConfigured()) {
+            return ['source' => 'preset', 'models' => $presets];
+        }
+
+        $apiKey = (string) Config::get('GEMINI_API_KEY', '');
+        $url = self::BASE_URL . '/models?pageSize=100';
+        $ch = curl_init($url);
+        $curlOpts = [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER => ['x-goog-api-key: ' . $apiKey],
+            CURLOPT_TIMEOUT => 12,
+            CURLOPT_CONNECTTIMEOUT => 6,
+            CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+        ];
+        $caInfo = self::resolveCaInfo();
+        if ($caInfo !== null) {
+            $curlOpts[CURLOPT_CAINFO] = $caInfo;
+        }
+        curl_setopt_array($ch, $curlOpts);
+
+        $body = curl_exec($ch);
+        $httpCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+
+        if ($body === false || $httpCode < 200 || $httpCode >= 300) {
+            return ['source' => 'preset', 'models' => $presets];
+        }
+
+        $decoded = json_decode($body, true);
+        $rawModels = $decoded['models'] ?? null;
+        if (!is_array($rawModels)) {
+            return ['source' => 'preset', 'models' => $presets];
+        }
+
+        $models = [];
+        foreach ($rawModels as $m) {
+            $methods = $m['supportedGenerationMethods'] ?? [];
+            if (!is_array($methods) || !in_array('generateContent', $methods, true)) {
+                continue;
+            }
+            $rawName = (string) ($m['name'] ?? '');
+            $id = str_starts_with($rawName, 'models/') ? substr($rawName, 7) : $rawName;
+            if ($id === '') {
+                continue;
+            }
+            $models[] = [
+                'id' => $id,
+                'name' => (string) ($m['displayName'] ?? $id),
+            ];
+        }
+
+        if ($models === []) {
+            return ['source' => 'preset', 'models' => $presets];
+        }
+
+        return ['source' => 'api', 'models' => $models];
+    }
+
+    private static function resolveCaInfo(): ?string
+    {
+        if (ini_get('curl.cainfo')) {
+            return null;
+        }
+        foreach ([
+            Config::get('CURL_CAINFO', ''),
+            'C:/xampp/apache/bin/curl-ca-bundle.crt',
+            'C:/xampp/perl/vendor/lib/Mozilla/CA/cacert.pem',
+        ] as $caCandidate) {
+            if ($caCandidate !== '' && is_file($caCandidate)) {
+                return $caCandidate;
+            }
+        }
+        return null;
     }
 
     /**
@@ -90,17 +199,9 @@ final class GeminiService
                 CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
             ];
 
-            if (!ini_get('curl.cainfo')) {
-                foreach ([
-                    Config::get('CURL_CAINFO', ''),
-                    'C:/xampp/apache/bin/curl-ca-bundle.crt',
-                    'C:/xampp/perl/vendor/lib/Mozilla/CA/cacert.pem',
-                ] as $caCandidate) {
-                    if ($caCandidate !== '' && is_file($caCandidate)) {
-                        $curlOpts[CURLOPT_CAINFO] = $caCandidate;
-                        break;
-                    }
-                }
+            $caInfo = self::resolveCaInfo();
+            if ($caInfo !== null) {
+                $curlOpts[CURLOPT_CAINFO] = $caInfo;
             }
 
             curl_setopt_array($ch, $curlOpts);

@@ -16,12 +16,14 @@ const pt = (arr) => arr.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join('
 const ROOM_SLOTS = {
   tech: [
     [6.8, 1.5], [9.4, 1.5], [7.0, 3.8], [9.6, 3.8],
+    [6.8, 2.6], [9.4, 2.6],
   ],
   creative: [
     [1.0, 7.3], [3.2, 7.3], [1.0, 9.7], [3.2, 9.7],
+    [1.0, 8.5], [3.2, 8.5],
   ],
   management: [
-    [6.6, 7.3], [6.6, 9.7],
+    [6.6, 7.3], [6.6, 9.7], [8.5, 7.3], [8.5, 9.7],
   ],
 };
 
@@ -62,9 +64,11 @@ function buildRoomPath(fromRoom, toRoom, targetXY) {
 function getEmployeeRoom(emp) {
   const role = `${emp.role_title || ''} ${emp.department || ''} ${emp.slug || ''}`.toLowerCase();
   if (emp.is_manager || /manager|lead|manajemen|coord/.test(role)) return 'management';
-  if (/engineer|program|dev|tech|qa|quality|test|research|riset|data/.test(role)) return 'tech';
-  if (/design|ui|ux|kreatif|creative|market|growth|doc|operat|content/.test(role)) return 'creative';
-  return 'management';
+  if (/engineer|program|dev|tech|qa|quality|test/.test(role)) return 'tech';
+  if (/research|riset|data/.test(role)) return 'tech';
+  if (/design|ui|ux|kreatif|creative/.test(role)) return 'creative';
+  if (/market|growth|doc|operat|content|writing/.test(role)) return 'creative';
+  return 'tech'; // fallback ke tech agar tidak menumpuk di management
 }
 
 /* Partition wall segments (split into short tiles for clean painter's sorting) */

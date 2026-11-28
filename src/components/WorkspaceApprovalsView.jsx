@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch } from '../api/client';
+import ModelSelector, { useGeminiModels } from './ModelSelector';
 
-export default function WorkspaceApprovalsView({ mode, notify }) {
+export default function WorkspaceApprovalsView({ mode, notify, onRefresh }) {
   const [projects, setProjects] = useState([]);
   const [selectedProj, setSelectedProj] = useState('');
   const [files, setFiles] = useState([]);
@@ -12,7 +13,10 @@ export default function WorkspaceApprovalsView({ mode, notify }) {
   const [approvals, setApprovals] = useState([]);
   const [activities, setActivities] = useState([]);
   const [settings, setSettings] = useState(null);
+  const [defaultModel, setDefaultModel] = useState('');
+  const [savingModel, setSavingModel] = useState(false);
   const [geminiTesting, setGeminiTesting] = useState(false);
+  const { models: availableModels, source: modelSource, loading: modelsLoading, reload: reloadModels } = useGeminiModels();
 
   async function loadWorkspaceProjects() {
     const res = await apiFetch('/projects');
@@ -37,7 +41,10 @@ export default function WorkspaceApprovalsView({ mode, notify }) {
     } else if (mode === 'activities') {
       apiFetch('/activities?limit=100').then((r) => setActivities(r.data || [])).catch((e) => notify(e.message, true));
     } else if (mode === 'settings') {
-      apiFetch('/settings').then((r) => setSettings(r.data)).catch((e) => notify(e.message, true));
+      apiFetch('/settings').then((r) => {
+        setSettings(r.data);
+        setDefaultModel(r.data?.gemini_model || '');
+      }).catch((e) => notify(e.message, true));
     }
   }, [mode]);
 
@@ -107,11 +114,39 @@ export default function WorkspaceApprovalsView({ mode, notify }) {
     }
   }
 
+  async function handleSaveDefaultModel(applyToAll = false) {
+    if (!defaultModel.trim()) return;
+    setSavingModel(true);
+    try {
+      await apiFetch('/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          default_gemini_model: defaultModel.trim(),
+          apply_to_all_employees: applyToAll,
+        }),
+      });
+      setSettings((prev) => (prev ? { ...prev, gemini_model: defaultModel.trim() } : prev));
+      notify(
+        applyToAll
+          ? `Model default diubah ke ${defaultModel.trim()} & diterapkan ke semua agent.`
+          : `Model default disimpan: ${defaultModel.trim()}`
+      );
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      notify(err.message, true);
+    } finally {
+      setSavingModel(false);
+    }
+  }
+
   async function handleTestGemini() {
     setGeminiTesting(true);
     try {
-      const res = await apiFetch('/settings/test-gemini', { method: 'POST' });
-      notify(`Gemini OK (${res.data.latency_ms} ms): ${res.data.reply}`);
+      const res = await apiFetch('/settings/test-gemini', {
+        method: 'POST',
+        body: JSON.stringify({ model: defaultModel || undefined }),
+      });
+      notify(`Gemini OK (${res.data.model}, ${res.data.latency_ms} ms): ${res.data.reply}`);
     } catch (err) {
       notify(err.message, true);
     } finally {
@@ -259,11 +294,11 @@ export default function WorkspaceApprovalsView({ mode, notify }) {
     <div className="card">
       <h2>Pengaturan &amp; Koneksi Gemini API</h2>
       {settings ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="row">
             <div className="stat">
               <b>{settings.gemini_configured ? 'Terkonfigurasi' : 'Belum Diatur'}</b>
-              <span>Status GEMINI_API_KEY (backend/.env)</span>
+              <span>Status GEMINI_API_KEY (.env)</span>
             </div>
             <div className="stat">
               <b>{settings.gemini_model}</b>
@@ -274,10 +309,53 @@ export default function WorkspaceApprovalsView({ mode, notify }) {
               <span>Environment</span>
             </div>
           </div>
-          <div className="row">
-            <button className="sm" onClick={handleTestGemini} disabled={geminiTesting}>
-              {geminiTesting ? 'Menguji Koneksi Gemini...' : 'Tes Koneksi Gemini API'}
-            </button>
+
+          <div className="card" style={{ background: 'var(--panel2)', marginTop: 4 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <h3 style={{ margin: 0 }}>Ganti Model Gemini Default</h3>
+              <span className="badge">{modelSource === 'api' ? 'Live dari Gemini API' : 'Daftar Preset'}</span>
+            </div>
+            <div className="row" style={{ marginTop: 0 }}>
+              <ModelSelector
+                value={defaultModel}
+                models={availableModels}
+                onChange={(val) => setDefaultModel(val)}
+                disabled={savingModel}
+                ariaLabel="Model Gemini Default"
+              />
+              <button
+                type="button"
+                className="ghost sm auto"
+                onClick={reloadModels}
+                disabled={modelsLoading}
+              >
+                {modelsLoading ? 'Memuat...' : 'Refresh Model'}
+              </button>
+            </div>
+            <div className="row">
+              <button
+                type="button"
+                className="sm"
+                onClick={() => handleSaveDefaultModel(false)}
+                disabled={savingModel || !defaultModel.trim()}
+              >
+                {savingModel ? 'Menyimpan...' : 'Simpan Model Default'}
+              </button>
+              <button
+                type="button"
+                className="ok sm"
+                onClick={() => handleSaveDefaultModel(true)}
+                disabled={savingModel || !defaultModel.trim()}
+              >
+                Terapkan ke Semua Agent
+              </button>
+              <button type="button" className="ghost sm" onClick={handleTestGemini} disabled={geminiTesting}>
+                {geminiTesting ? 'Menguji...' : 'Tes Koneksi Model Ini'}
+              </button>
+            </div>
+            <p className="hint" style={{ marginTop: 8 }}>
+              Model default dipakai untuk AI baru &amp; fallback. Anda juga bisa mengganti model per-agent di tab Kantor atau langsung di Chat.
+            </p>
           </div>
         </div>
       ) : (

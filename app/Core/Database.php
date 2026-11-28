@@ -34,8 +34,11 @@ final class Database
             self::$pdo->exec('PRAGMA foreign_keys = ON');
 
             // Register NOW() compatibility for queries shared with MySQL
-            if (method_exists(self::$pdo, 'sqliteCreateFunction')) {
-                self::$pdo->sqliteCreateFunction('NOW', fn(): string => date('Y-m-d H:i:s'), 0);
+            // PHP 8.5+: gunakan Pdo\Sqlite::createFunction jika tersedia
+            if (self::$pdo instanceof \Pdo\Sqlite) {
+                self::$pdo->createFunction('NOW', fn(): string => date('Y-m-d H:i:s'), 0);
+            } elseif (method_exists(self::$pdo, 'sqliteCreateFunction')) {
+                @self::$pdo->sqliteCreateFunction('NOW', fn(): string => date('Y-m-d H:i:s'), 0);
             }
 
             if ($isNew || !self::sqliteTableExists(self::$pdo, 'users')) {

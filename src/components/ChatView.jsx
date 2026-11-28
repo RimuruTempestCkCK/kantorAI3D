@@ -1,13 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch } from '../api/client';
+import ModelSelector, { useGeminiModels } from './ModelSelector';
 
-export default function ChatView({ employees, initialEmployeeId, notify }) {
+export default function ChatView({ employees, initialEmployeeId, onRefresh, notify }) {
   const [employeeId, setEmployeeId] = useState(initialEmployeeId || employees[0]?.id || '');
   const [conversations, setConversations] = useState([]);
   const [activeConvId, setActiveConvId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [updatingModel, setUpdatingModel] = useState(false);
+  const { models: availableModels } = useGeminiModels();
 
   useEffect(() => {
     if (initialEmployeeId) setEmployeeId(initialEmployeeId);
@@ -154,12 +157,37 @@ export default function ChatView({ employees, initialEmployeeId, notify }) {
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <div>
               <b>{activeEmp?.name || 'AI Chat'}</b>
               <div className="hint">{activeEmp?.description}</div>
             </div>
-            <span className="badge">{activeEmp?.gemini_model}</span>
+            {activeEmp && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <ModelSelector
+                  value={activeEmp.gemini_model}
+                  models={availableModels}
+                  compact
+                  disabled={updatingModel}
+                  ariaLabel="Ganti Model AI Chat"
+                  onChange={async (newModel) => {
+                    setUpdatingModel(true);
+                    try {
+                      await apiFetch(`/employees/${activeEmp.id}`, {
+                        method: 'PUT',
+                        body: JSON.stringify({ gemini_model: newModel }),
+                      });
+                      notify(`Model ${activeEmp.name} diubah ke ${newModel}.`);
+                      if (onRefresh) await onRefresh();
+                    } catch (err) {
+                      notify(err.message, true);
+                    } finally {
+                      setUpdatingModel(false);
+                    }
+                  }}
+                />
+              </div>
+            )}
           </div>
 
           <div className="chat-messages">

@@ -88,7 +88,7 @@ export default function ProjectsView({ employees, notify, onRefreshDashboard }) 
     try {
       const res = await apiFetch(`/manager/projects/${projId}/evaluate`, { method: 'POST' });
       setReportText(res.data.report);
-      notify('Laporan akhir AI Manager selesai & disimpan ke Workspace.');
+      notify('Laporan akhir Manager selesai & disimpan ke Workspace.');
     } catch (err) {
       notify(err.message, true);
     } finally {
@@ -147,7 +147,7 @@ export default function ProjectsView({ employees, notify, onRefreshDashboard }) 
                 <th>Status</th>
                 <th>Prioritas</th>
                 <th>Progres</th>
-                <th>Tim AI</th>
+                <th>Tim</th>
                 <th>Aksi</th>
               </tr>
             </thead>
@@ -220,7 +220,7 @@ export default function ProjectsView({ employees, notify, onRefreshDashboard }) 
               </select>
               <input type="date" value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} />
             </div>
-            <h3 style={{ marginTop: 12 }}>Tugaskan AI Employees</h3>
+            <h3 style={{ marginTop: 12 }}>Tugaskan Anggota Tim</h3>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {employees.map((e) => (
                 <button
@@ -251,12 +251,12 @@ export default function ProjectsView({ employees, notify, onRefreshDashboard }) 
             <p className="hint" style={{ marginTop: 6 }}>{selected.description}</p>
             <div className="row">
               <button className="ok sm" onClick={() => handleEvaluate(selected.id)} disabled={evaluating}>
-                {evaluating ? 'AI Manager Mengevaluasi...' : 'Evaluasi & Buat Laporan Akhir (AI Manager)'}
+                {evaluating ? 'Manager Mengevaluasi...' : 'Evaluasi & Buat Laporan Akhir (Manager)'}
               </button>
             </div>
             {reportText && (
               <div style={{ marginTop: 12 }}>
-                <h3>Laporan Akhir AI Manager</h3>
+                <h3>Laporan Akhir Manager</h3>
                 <pre className="code">{reportText}</pre>
               </div>
             )}

@@ -1,6 +1,10 @@
 <?php
 declare(strict_types=1);
 
+// Suppress PHP warnings/deprecated dari mencemari JSON output API
+error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
+ini_set('display_errors', '0');
+
 // Unified AI Office Entry Point (React SPA + PHP 8.x REST API)
 $uriPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 
@@ -144,6 +148,7 @@ $router->post('/approvals/:id/decide', [ApprovalController::class, 'decide']);
 // Activity & Settings
 $router->get('/activities', [ActivityController::class, 'index']);
 $router->get('/settings', [SettingsController::class, 'index']);
+$router->get('/settings/models', [SettingsController::class, 'models']);
 $router->put('/settings', [SettingsController::class, 'update']);
 $router->post('/settings/test-gemini', [SettingsController::class, 'testGemini']);
 

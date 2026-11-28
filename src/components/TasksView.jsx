@@ -95,7 +95,7 @@ export default function TasksView({ employees, notify, onRefreshDashboard }) {
       {loading ? (
         <p className="hint" style={{ marginTop: 12 }}>Memuat task...</p>
       ) : tasks.length === 0 ? (
-        <p className="hint" style={{ marginTop: 12 }}>Belum ada task. Buat manual atau gunakan AI Manager di Dashboard.</p>
+        <p className="hint" style={{ marginTop: 12 }}>Belum ada task. Buat manual atau gunakan Manager di Dashboard.</p>
       ) : (
         <div className="table-wrap" style={{ marginTop: 12 }}>
           <table>
@@ -103,7 +103,7 @@ export default function TasksView({ employees, notify, onRefreshDashboard }) {
               <tr>
                 <th>Task</th>
                 <th>Proyek</th>
-                <th>AI Employee</th>
+                <th>Anggota Tim</th>
                 <th>Status</th>
                 <th>Aksi</th>
               </tr>
@@ -153,7 +153,7 @@ export default function TasksView({ employees, notify, onRefreshDashboard }) {
             <textarea
               value={form.description}
               onChange={(e) => setForm({ ...form, description: e.target.value })}
-              placeholder="Instruksi detail untuk AI Employee"
+              placeholder="Instruksi detail untuk anggota tim"
               style={{ marginTop: 8 }}
             />
             <div className="row">
@@ -162,7 +162,7 @@ export default function TasksView({ employees, notify, onRefreshDashboard }) {
                 {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
               <select value={form.assigned_employee_id} onChange={(e) => setForm({ ...form, assigned_employee_id: e.target.value })} required>
-                <option value="">Pilih AI Employee...</option>
+                <option value="">Pilih anggota tim...</option>
                 {employees.map((e) => <option key={e.id} value={e.id}>{e.name} — {e.role_title}</option>)}
               </select>
               <select value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value })}>
