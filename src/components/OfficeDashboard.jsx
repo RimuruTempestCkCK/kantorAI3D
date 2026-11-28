@@ -1,0 +1,411 @@
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { apiFetch } from '../api/client';
+import IsometricOffice from './IsometricOffice';
+
+const STATUS_LABEL = {
+  working: ['Bekerja', '#3ddc97'],
+  idle:    ['Siap',    '#f5b94a'],
+  waiting: ['Menunggu','#f5b94a'],
+  resting: ['Istirahat','#8892c9'],
+  error:   ['Error',   '#ff6b6b'],
+};
+
+/* Typewriter hook — streams text character by character after full text arrives */
+function useTypewriter(text, speed = 18) {
+  const [displayed, setDisplayed] = useState('');
+  const [done, setDone] = useState(false);
+  const ref = useRef(null);
+
+  useEffect(() => {
+    if (!text) return;
+    setDisplayed('');
+    setDone(false);
+    let i = 0;
+    ref.current = setInterval(() => {
+      i++;
+      setDisplayed(text.slice(0, i));
+      if (i >= text.length) {
+        clearInterval(ref.current);
+        setDone(true);
+      }
+    }, speed);
+    return () => clearInterval(ref.current);
+  }, [text, speed]);
+
+  return { displayed, done };
+}
+
+/* Individual message card — typing dots → typewriter text reveal */
+function MsgCard({ msg }) {
+  const { displayed, done } = useTypewriter(
+    msg.status === 'done' ? msg.text : '',
+    14
+  );
+
+  return (
+    <div
+      className={`msg-card msg-appear ${msg.isBoss ? 'boss' : ''} ${msg.isError ? 'error' : ''} ${msg.status === 'thinking' ? 'thinking' : ''}`}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          {!msg.isBoss && (
+            <span
+              className="dot"
+              style={{
+                background:
+                  msg.status === 'thinking' ? '#3ddc97'
+                  : msg.isError ? '#ff6b6b'
+                  : '#f5b94a',
+              }}
+            />
+          )}
+          <b style={{ fontSize: 13 }}>{msg.sender}</b>
+          <small style={{ color: 'var(--mut)', fontSize: 11 }}>({msg.role})</small>
+        </div>
+        {msg.latency_ms > 0 && (
+          <span className="chip" style={{ fontSize: 10, padding: '1px 7px' }}>
+            {(msg.latency_ms / 1000).toFixed(1)}s
+          </span>
+        )}
+      </div>
+
+      {/* Content area */}
+      {msg.isBoss && (
+        <div style={{ whiteSpace: 'pre-wrap', fontSize: 13, lineHeight: 1.55 }}>
+          {msg.text}
+        </div>
+      )}
+      {!msg.isBoss && msg.status === 'thinking' && (
+        <div className="typing-dots" aria-label="Sedang mengetik">
+          <span /><span /><span />
+        </div>
+      )}
+      {!msg.isBoss && msg.status === 'error' && (
+        <div style={{ color: 'var(--err)', fontSize: 12 }}>{msg.text}</div>
+      )}
+      {!msg.isBoss && msg.status === 'done' && (
+        <div
+          style={{ whiteSpace: 'pre-wrap', fontSize: 12.5, lineHeight: 1.55 }}
+          className={done ? '' : 'typewriter-cursor'}
+        >
+          {displayed}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function OfficeDashboard({ employees, onRefresh, onOpenChat, notify }) {
+  const [selectedId, setSelectedId] = useState(employees[0]?.id || null);
+  const [instruction, setInstruction] = useState('');
+  const [replyText, setReplyText]     = useState('');
+  const [running, setRunning]         = useState(false);
+  const [bubbles, setBubbles]         = useState({});
+  const [thread, setThread]           = useState([]);
+  const [topic, setTopic]             = useState('');
+  const [newName, setNewName]         = useState('');
+  const [newRole, setNewRole]         = useState('');
+  const [adding, setAdding]           = useState(false);
+
+  const threadRef = useRef(null);
+  const selected = employees.find((e) => e.id === selectedId) || null;
+
+  /* Auto-scroll to bottom whenever thread changes */
+  useEffect(() => {
+    if (threadRef.current) {
+      threadRef.current.scrollTop = threadRef.current.scrollHeight;
+    }
+  }, [thread]);
+
+  function showBubble(empId, text, ms = 5500) {
+    setBubbles((p) => ({ ...p, [empId]: text }));
+    setTimeout(() => {
+      setBubbles((p) => { const c = { ...p }; if (c[empId] === text) delete c[empId]; return c; });
+    }, ms);
+  }
+
+  /* Inject placeholder "thinking" cards for every agent, then stream responses in */
+  const runDiscussionRound = useCallback(async (activeTopic, currentHistory, mode) => {
+    const activeAgents = employees.filter((e) => Number(e.is_active) !== 0);
+    if (!activeAgents.length) { notify('Tidak ada AI Employee aktif.', true); return; }
+
+    setRunning(true);
+
+    /* 1. Inject a "thinking" placeholder card for each agent immediately */
+    const placeholders = activeAgents.map((emp) => ({
+      id:          `ph-${emp.id}`,
+      employee_id: emp.id,
+      sender:      emp.name,
+      role:        emp.role_title,
+      status:      'thinking',
+      text:        '',
+      isBoss:      false,
+      isError:     false,
+      latency_ms:  0,
+    }));
+
+    setThread((prev) => [...prev, ...placeholders]);
+
+    /* Show bubble on isometric map */
+    activeAgents.forEach((emp) =>
+      showBubble(emp.id, mode === 'initial' ? 'Lagi mikir nih...' : 'Balas dulu...', 30000)
+    );
+
+    /* 2. Fire all agents in parallel; each updates its own placeholder as it finishes */
+    await Promise.allSettled(
+      activeAgents.map(async (emp) => {
+        try {
+          const res = await apiFetch(`/employees/${emp.id}/think`, {
+            method: 'POST',
+            body: JSON.stringify({ instruction: activeTopic, mode, history: currentHistory }),
+          });
+          const data = res.data || {};
+          const text = data.output || '';
+          showBubble(emp.id, text.slice(0, 50) + (text.length > 50 ? '...' : ''), 7000);
+
+          /* Replace placeholder → done, triggering typewriter */
+          setThread((prev) =>
+            prev.map((m) =>
+              m.id === `ph-${emp.id}`
+                ? { ...m, status: 'done', text, latency_ms: data.latency_ms || 0 }
+                : m
+            )
+          );
+        } catch (err) {
+          showBubble(emp.id, 'Gagal merespons', 4500);
+          setThread((prev) =>
+            prev.map((m) =>
+              m.id === `ph-${emp.id}`
+                ? { ...m, status: 'error', text: err.message || 'Gagal', isError: true }
+                : m
+            )
+          );
+        }
+      })
+    );
+
+    setRunning(false);
+    await onRefresh();
+  }, [employees, notify, onRefresh]);
+
+  async function handleStartTopic() {
+    const text = instruction.trim();
+    if (!text) return;
+    const bossMsg = {
+      id: `boss-${Date.now()}`, sender: 'Bos (Anda)', role: 'Owner',
+      text, status: 'done', isBoss: true, isError: false, latency_ms: 0,
+    };
+    const newThread = [bossMsg];
+    setTopic(text);
+    setInstruction('');
+    setThread(newThread);
+    await runDiscussionRound(text, newThread, 'initial');
+  }
+
+  async function handleBossReply() {
+    const text = replyText.trim();
+    if (!text || !topic) return;
+    const bossMsg = {
+      id: `boss-${Date.now()}`, sender: 'Bos (Anda)', role: 'Owner',
+      text, status: 'done', isBoss: true, isError: false, latency_ms: 0,
+    };
+    const nextThread = [...thread, bossMsg];
+    setThread(nextThread);
+    setReplyText('');
+    await runDiscussionRound(topic, nextThread, 'reply');
+  }
+
+  async function handlePeerFollowUp() {
+    if (!topic || !thread.length) return;
+    await runDiscussionRound(topic, thread, 'peer_discuss');
+  }
+
+  async function handleUpdateEmployee(field, value) {
+    if (!selected) return;
+    try {
+      await apiFetch(`/employees/${selected.id}`, { method: 'PUT', body: JSON.stringify({ [field]: value }) });
+      notify(`${selected.name} diperbarui.`);
+      await onRefresh();
+    } catch (err) { notify(err.message, true); }
+  }
+
+  async function handleAddEmployee() {
+    if (!newName.trim()) return;
+    setAdding(true);
+    try {
+      await apiFetch('/employees', { method: 'POST', body: JSON.stringify({ name: newName.trim(), role_title: newRole.trim() || 'AI Specialist' }) });
+      setNewName(''); setNewRole('');
+      notify('AI Employee baru bergabung!');
+      await onRefresh();
+    } catch (err) { notify(err.message, true); }
+    finally { setAdding(false); }
+  }
+
+  async function handleDeleteEmployee() {
+    if (!selected || Number(selected.is_manager) === 1) return;
+    if (!window.confirm(`Hapus ${selected.name}?`)) return;
+    try {
+      await apiFetch(`/employees/${selected.id}`, { method: 'DELETE' });
+      setSelectedId(null); notify(`${selected.name} dihapus.`); await onRefresh();
+    } catch (err) { notify(err.message, true); }
+  }
+
+  const thinkingIds = new Set(thread.filter((m) => m.status === 'thinking').map((m) => m.employee_id));
+  const liveEmployees = employees.map((emp) =>
+    thinkingIds.has(emp.id) ? { ...emp, status: 'working', current_task_label: 'Berdiskusi...' } : emp
+  );
+
+  const workingCount = liveEmployees.filter((e) => e.status === 'working').length;
+  const doneCount    = thread.filter((m) => !m.isBoss && m.status === 'done').length;
+  const errorCount   = thread.filter((m) => m.isError).length;
+  const boardNotes   = topic ? [topic.slice(0, 42)] : [];
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div className="app">
+        {/* Left — Map + Thread */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <IsometricOffice
+            employees={liveEmployees}
+            selectedId={selectedId}
+            onSelect={(id) => {
+              setSelectedId(id);
+              const emp = liveEmployees.find((x) => x.id === id);
+              if (emp) showBubble(id, emp.current_task_label || 'Siap berdiskusi!', 3500);
+            }}
+            bubbles={bubbles}
+            boardNotes={boardNotes}
+            isDiscussing={running}
+          />
+
+          {/* Discussion thread */}
+          <div className="card">
+            <div className="row" style={{ marginTop: 0, justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0 }}>
+                💬 Diskusi Tim {topic ? `— "${topic}"` : 'AI'}
+              </h3>
+              {thread.length > 0 && (
+                <button className="ghost sm" onClick={handlePeerFollowUp} disabled={running}>
+                  {running ? 'Tim Sedang Bicara...' : '↺ Lanjutkan Diskusi'}
+                </button>
+              )}
+            </div>
+
+            {thread.length === 0 ? (
+              <p className="hint" style={{ marginTop: 8 }}>
+                Ketik instruksi singkat di kanan lalu klik <b>▶ Mulai Diskusi Tim AI</b>. Setiap anggota tim langsung merespons secara real-time, satu per satu.
+              </p>
+            ) : (
+              <>
+                <div className="thread-container" ref={threadRef} style={{ marginTop: 10 }}>
+                  {thread.map((m) => <MsgCard key={m.id} msg={m} />)}
+                </div>
+
+                {/* Boss reply bar */}
+                <div className="row" style={{ marginTop: 10 }}>
+                  <input
+                    value={replyText}
+                    onChange={(e) => setReplyText(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && !running && replyText.trim()) handleBossReply(); }}
+                    placeholder="Jawab pertanyaan tim atau beri arahan tambahan..."
+                  />
+                  <button onClick={handleBossReply} disabled={running || !replyText.trim()} style={{ width: 'auto', whiteSpace: 'nowrap' }}>
+                    Kirim ke Tim
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Right Sidebar */}
+        <aside>
+          <div className="card">
+            <h3>Status Kantor</h3>
+            <div className="stats">
+              <div className="stat">
+                <b style={{ color: workingCount ? 'var(--ok)' : 'var(--tx)' }}>{workingCount}</b>
+                <span>Berdiskusi</span>
+              </div>
+              <div className="stat"><b>{doneCount}</b><span>Tanggapan</span></div>
+              <div className="stat">
+                <b style={{ color: errorCount ? 'var(--err)' : 'var(--tx)' }}>{errorCount}</b>
+                <span>Gagal</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="card">
+            <h3>Instruksi Singkat Bos</h3>
+            <textarea
+              value={instruction}
+              onChange={(e) => setInstruction(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter' && e.ctrlKey && !running && instruction.trim()) handleStartTopic(); }}
+              placeholder="Contoh: Kita mau bikin aplikasi kasir UMKM, menurut kalian butuh apa saja?"
+            />
+            <div className="row">
+              <button onClick={handleStartTopic} disabled={running || !instruction.trim()}>
+                {running ? `Tim Berdiskusi (${workingCount})...` : '▶ Mulai Diskusi Tim AI'}
+              </button>
+            </div>
+            <p className="hint" style={{ marginTop: 6 }}>Ctrl+Enter untuk kirim cepat</p>
+          </div>
+
+          <div className="card">
+            <h3>Tim AI ({liveEmployees.length})</h3>
+            <div className="list">
+              {liveEmployees.map((a) => {
+                const st = STATUS_LABEL[a.status] || STATUS_LABEL.idle;
+                return (
+                  <button key={a.id} className={`item ${selectedId === a.id ? 'sel' : ''}`} onClick={() => setSelectedId(a.id)}>
+                    <span className="dot" style={{ background: st[1] }} />
+                    <span>{a.name}</span>
+                    <span className="chip">{a.role_title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="card">
+            {!selected ? (
+              <><h3>Detail Agent</h3><p className="hint">Klik agent di peta atau daftar tim.</p></>
+            ) : (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <h3 style={{ margin: 0 }}>{selected.name}</h3>
+                  <button className="sm" onClick={() => onOpenChat(selected.id)}>Chat →</button>
+                </div>
+                <input value={selected.role_title} onChange={(e) => handleUpdateEmployee('role_title', e.target.value)} aria-label="Peran" />
+                <div className="row">
+                  <select value={selected.status} onChange={(e) => handleUpdateEmployee('status', e.target.value)}>
+                    {Object.entries(STATUS_LABEL).map(([k, v]) => <option key={k} value={k}>{v[0]}</option>)}
+                  </select>
+                  <input value={selected.gemini_model} onChange={(e) => handleUpdateEmployee('gemini_model', e.target.value)} placeholder="gemini-3.5-flash-lite" />
+                </div>
+                {Number(selected.is_manager) !== 1 && (
+                  <div className="row">
+                    <button className="danger" onClick={handleDeleteEmployee}>Hapus Agent</button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          <div className="card">
+            <h3>Tambah AI Employee</h3>
+            <div className="row" style={{ marginTop: 0 }}>
+              <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Nama" />
+              <input value={newRole} onChange={(e) => setNewRole(e.target.value)} placeholder="Peran" />
+            </div>
+            <div className="row">
+              <button className="ghost" onClick={handleAddEmployee} disabled={adding || !newName.trim()}>
+                {adding ? 'Menambahkan...' : '+ Tambah ke Meja Kosong'}
+              </button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}

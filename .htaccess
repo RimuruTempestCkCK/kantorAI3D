@@ -1,0 +1,22 @@
+# Root .htaccess for cPanel / Apache Shared Hosting (Unified App)
+Options -Indexes
+DirectoryIndex index.html index.php
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Block direct HTTP access to internal folders & sensitive files
+    RewriteRule ^(app|storage|database|src|node_modules)/ - [F,L]
+    RewriteRule ^(\.env|\.env\.example|package\.json|package-lock\.json|vite\.config\.js)$ - [F,L]
+
+    # Route /api/* to index.php
+    RewriteRule ^api(/.*)?$ index.php [QSA,L]
+
+    # Serve existing static files (index.html, assets/*) directly
+    RewriteCond %{REQUEST_FILENAME} -f [OR]
+    RewriteCond %{REQUEST_FILENAME} -d
+    RewriteRule ^ - [L]
+
+    # SPA fallback to index.html
+    RewriteRule ^ index.html [L]
+</IfModule>
