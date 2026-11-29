@@ -310,204 +310,165 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
   const boardNotes   = topic ? [topic.slice(0, 42)] : [];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="app">
-        {/* Left — Map + Thread */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <IsometricOffice
-            employees={liveEmployees}
-            selectedId={selectedId}
-            onSelect={(id) => {
-              setSelectedId(id);
-              const emp = liveEmployees.find((x) => x.id === id);
-              if (emp) showBubble(id, emp.current_task_label || 'Siap berdiskusi!', 3500);
-            }}
-            bubbles={bubbles}
-            boardNotes={boardNotes}
-            isDiscussing={running}
-            agentMoves={agentMoves}
+    <div className="office-wrap">
+
+      {/* ── Full-width Office Frame ── */}
+      <IsometricOffice
+        employees={liveEmployees}
+        selectedId={selectedId}
+        onSelect={(id) => {
+          setSelectedId(id);
+          const emp = liveEmployees.find((x) => x.id === id);
+          if (emp) showBubble(id, emp.current_task_label || 'Siap berdiskusi!', 3500);
+        }}
+        bubbles={bubbles}
+        boardNotes={boardNotes}
+        isDiscussing={running}
+        agentMoves={agentMoves}
+      />
+
+      {/* ── Instruksi Bos (satu baris di bawah office) ── */}
+      <div className="card boss-bar">
+        <div className="row" style={{ marginTop: 0 }}>
+          <textarea
+            value={instruction}
+            onChange={(e) => setInstruction(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && e.ctrlKey && !running && instruction.trim()) handleStartTopic(); }}
+            placeholder="Instruksi singkat ke tim… (Ctrl+Enter kirim)"
+            rows={2}
+            style={{ flex: 1, minHeight: 44, resize: 'none' }}
           />
+          <button onClick={handleStartTopic} disabled={running || !instruction.trim()} style={{ width: 'auto', whiteSpace: 'nowrap' }}>
+            {running ? `Berdiskusi…` : '▶ Mulai'}
+          </button>
+        </div>
+      </div>
 
-          {/* Discussion thread */}
-          <div className="card">
-            <div className="row" style={{ marginTop: 0, justifyContent: 'space-between' }}>
-              <h3 style={{ margin: 0 }}>
-                💬 Diskusi Tim {topic ? `— "${topic}"` : 'AI'}
-              </h3>
-              {thread.length > 0 && (
-                <button className="ghost sm" onClick={handlePeerFollowUp} disabled={running}>
-                  {running ? 'Tim Sedang Bicara...' : '↺ Lanjutkan Diskusi'}
-                </button>
-              )}
+      {/* ── Diskusi Thread ── */}
+      {thread.length > 0 && (
+        <div className="card">
+          <div className="row" style={{ marginTop: 0, justifyContent: 'space-between' }}>
+            <h3 style={{ margin: 0 }}>💬 {topic ? `"${topic.slice(0, 60)}"` : 'Diskusi Tim'}</h3>
+            <button className="ghost sm" onClick={handlePeerFollowUp} disabled={running}>
+              {running ? 'Sedang bicara…' : '↺ Lanjut'}
+            </button>
+          </div>
+          <div className="thread-container" ref={threadRef} style={{ marginTop: 10 }}>
+            {thread.map((m) => <MsgCard key={m.id} msg={m} />)}
+          </div>
+          {/* Boss reply */}
+          <div className="row" style={{ marginTop: 10 }}>
+            <input
+              value={replyText}
+              onChange={(e) => setReplyText(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !running && replyText.trim()) handleBossReply(); }}
+              placeholder="Tambah arahan atau jawaban ke tim…"
+            />
+            <button onClick={handleBossReply} disabled={running || !replyText.trim()} style={{ width: 'auto', whiteSpace: 'nowrap' }}>
+              Kirim
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── Menu Bawah (grid panel) ── */}
+      <div className="bottom-menus">
+
+        {/* Status */}
+        <div className="card">
+          <h3>Status Tim</h3>
+          <div className="stats">
+            <div className="stat">
+              <b style={{ color: workingCount ? 'var(--ok)' : 'var(--tx)' }}>{workingCount}</b>
+              <span>Aktif</span>
             </div>
-
-            {thread.length === 0 ? (
-              <p className="hint" style={{ marginTop: 8 }}>
-                Ketik instruksi singkat di kanan lalu klik <b>▶ Mulai Diskusi Tim</b>. Setiap anggota tim langsung merespons secara real-time, satu per satu.
-              </p>
-            ) : (
-              <>
-                <div className="thread-container" ref={threadRef} style={{ marginTop: 10 }}>
-                  {thread.map((m) => <MsgCard key={m.id} msg={m} />)}
-                </div>
-
-                {/* Boss reply bar */}
-                <div className="row" style={{ marginTop: 10 }}>
-                  <input
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter' && !running && replyText.trim()) handleBossReply(); }}
-                    placeholder="Jawab pertanyaan tim atau beri arahan tambahan..."
-                  />
-                  <button onClick={handleBossReply} disabled={running || !replyText.trim()} style={{ width: 'auto', whiteSpace: 'nowrap' }}>
-                    Kirim ke Tim
-                  </button>
-                </div>
-              </>
-            )}
+            <div className="stat"><b>{doneCount}</b><span>Respons</span></div>
+            <div className="stat">
+              <b style={{ color: errorCount ? 'var(--err)' : 'var(--tx)' }}>{errorCount}</b>
+              <span>Gagal</span>
+            </div>
           </div>
         </div>
 
-        {/* Right Sidebar */}
-        <aside>
-          <div className="card">
-            <h3>Status Kantor</h3>
-            <div className="stats">
-              <div className="stat">
-                <b style={{ color: workingCount ? 'var(--ok)' : 'var(--tx)' }}>{workingCount}</b>
-                <span>Berdiskusi</span>
+        {/* Daftar Tim */}
+        <div className="card">
+          <h3>Tim ({liveEmployees.length})</h3>
+          <div className="list" style={{ maxHeight: 200 }}>
+            {liveEmployees.map((a) => {
+              const st = STATUS_LABEL[a.status] || STATUS_LABEL.idle;
+              return (
+                <button key={a.id} className={`item ${selectedId === a.id ? 'sel' : ''}`} onClick={() => setSelectedId(a.id)}>
+                  <span className="dot" style={{ background: st[1] }} />
+                  <span>{a.name}</span>
+                  <span className="chip">{a.role_title}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Detail Agent */}
+        <div className="card">
+          {!selected ? (
+            <><h3>Detail Agent</h3><p className="hint">Klik agent di peta atau daftar tim.</p></>
+          ) : (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <h3 style={{ margin: 0 }}>{selected.name}</h3>
+                <button className="sm" onClick={() => onOpenChat(selected.id)}>Chat →</button>
               </div>
-              <div className="stat"><b>{doneCount}</b><span>Tanggapan</span></div>
-              <div className="stat">
-                <b style={{ color: errorCount ? 'var(--err)' : 'var(--tx)' }}>{errorCount}</b>
-                <span>Gagal</span>
+              <input value={selected.role_title} onChange={(e) => handleUpdateEmployee('role_title', e.target.value)} aria-label="Peran" />
+              <div className="row">
+                <select value={selected.status} onChange={(e) => handleUpdateEmployee('status', e.target.value)}>
+                  {Object.entries(STATUS_LABEL).map(([k, v]) => <option key={k} value={k}>{v[0]}</option>)}
+                </select>
+                <ModelSelector
+                  value={selected.gemini_model}
+                  models={availableModels}
+                  onChange={(val) => handleUpdateEmployee('gemini_model', val)}
+                  ariaLabel="Model Gemini Agent"
+                />
               </div>
-            </div>
-          </div>
-
-          <div className="card">
-            <h3>Instruksi Singkat Bos</h3>
-            <textarea
-              value={instruction}
-              onChange={(e) => setInstruction(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter' && e.ctrlKey && !running && instruction.trim()) handleStartTopic(); }}
-              placeholder="Contoh: Kita mau bikin aplikasi kasir UMKM, menurut kalian butuh apa saja?"
-            />
-            <div className="row">
-              <button onClick={handleStartTopic} disabled={running || !instruction.trim()}>
-                {running ? `Tim Berdiskusi (${workingCount})...` : '▶ Mulai Diskusi Tim'}
-              </button>
-            </div>
-            <p className="hint" style={{ marginTop: 6 }}>Ctrl+Enter untuk kirim cepat</p>
-          </div>
-
-          <div className="card">
-            <h3>Tim ({liveEmployees.length})</h3>
-            <div className="list">
-              {liveEmployees.map((a) => {
-                const st = STATUS_LABEL[a.status] || STATUS_LABEL.idle;
-                return (
-                  <button key={a.id} className={`item ${selectedId === a.id ? 'sel' : ''}`} onClick={() => setSelectedId(a.id)}>
-                    <span className="dot" style={{ background: st[1] }} />
-                    <span>{a.name}</span>
-                    <span className="chip">{a.role_title}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="card">
-            {!selected ? (
-              <><h3>Detail Agent</h3><p className="hint">Klik agent di peta atau daftar tim.</p></>
-            ) : (
-              <>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <h3 style={{ margin: 0 }}>{selected.name}</h3>
-                  <button className="sm" onClick={() => onOpenChat(selected.id)}>Chat →</button>
+              {/* Skills */}
+              <div style={{ marginTop: 10 }}>
+                <h3 style={{ marginBottom: 6 }}>Skills</h3>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 6 }}>
+                  {(Array.isArray(selected.skills) ? selected.skills : []).map((skill) => (
+                    <span key={skill} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, background: 'var(--panel2)', border: '1px solid var(--line)', borderRadius: 20, padding: '3px 10px', fontSize: 11 }}>
+                      {skill}
+                      <button onClick={() => handleRemoveSkill(skill)} style={{ background: 'none', border: 'none', color: 'var(--err)', cursor: 'pointer', padding: '0 2px', fontSize: 13, lineHeight: 1 }}>×</button>
+                    </span>
+                  ))}
+                  {(Array.isArray(selected.skills) ? selected.skills : []).length === 0 && <span className="hint">Belum ada skill.</span>}
                 </div>
-                <input value={selected.role_title} onChange={(e) => handleUpdateEmployee('role_title', e.target.value)} aria-label="Peran" />
+                <div className="row" style={{ marginTop: 0 }}>
+                  <input value={newSkill} onChange={(e) => setNewSkill(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && newSkill.trim()) handleAddSkill(); }} placeholder="Tambah skill…" style={{ flex: 1 }} />
+                  <button className="ghost" onClick={handleAddSkill} disabled={!newSkill.trim()} style={{ width: 'auto' }}>+</button>
+                </div>
+              </div>
+              {Number(selected.is_manager) !== 1 && (
                 <div className="row">
-                  <select value={selected.status} onChange={(e) => handleUpdateEmployee('status', e.target.value)}>
-                    {Object.entries(STATUS_LABEL).map(([k, v]) => <option key={k} value={k}>{v[0]}</option>)}
-                  </select>
-                  <ModelSelector
-                    value={selected.gemini_model}
-                    models={availableModels}
-                    onChange={(val) => handleUpdateEmployee('gemini_model', val)}
-                    ariaLabel="Model Gemini Agent"
-                  />
+                  <button className="danger sm" onClick={handleDeleteEmployee}>Hapus Agent</button>
                 </div>
-                {Number(selected.is_manager) !== 1 && (
-                  <div className="row">
-                    <button className="danger" onClick={handleDeleteEmployee}>Hapus Agent</button>
-                  </div>
-                )}
+              )}
+            </>
+          )}
+        </div>
 
-                {/* ── Skills Panel ── */}
-                <div style={{ marginTop: 10 }}>
-                  <h3 style={{ marginBottom: 6 }}>Keahlian (Skills)</h3>
-                  <p className="hint" style={{ marginTop: 0, marginBottom: 6 }}>
-                    Skill ini diinjeksi ke system prompt Gemini — agent akan menggunakannya sebagai sudut pandang utama saat menjawab & mengerjakan task.
-                  </p>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 8 }}>
-                    {(Array.isArray(selected.skills) ? selected.skills : []).map((skill) => (
-                      <span
-                        key={skill}
-                        style={{
-                          display: 'inline-flex', alignItems: 'center', gap: 4,
-                          background: 'var(--panel2)', border: '1px solid var(--line)',
-                          borderRadius: 20, padding: '3px 10px', fontSize: 11,
-                        }}
-                      >
-                        {skill}
-                        <button
-                          onClick={() => handleRemoveSkill(skill)}
-                          style={{
-                            background: 'none', border: 'none', color: 'var(--err)',
-                            cursor: 'pointer', padding: '0 2px', fontSize: 13, lineHeight: 1,
-                          }}
-                          title={`Hapus skill ${skill}`}
-                        >×</button>
-                      </span>
-                    ))}
-                    {(Array.isArray(selected.skills) ? selected.skills : []).length === 0 && (
-                      <span className="hint">Belum ada skill — tambahkan di bawah.</span>
-                    )}
-                  </div>
-                  <div className="row" style={{ marginTop: 0 }}>
-                    <input
-                      value={newSkill}
-                      onChange={(e) => setNewSkill(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter' && newSkill.trim()) handleAddSkill(); }}
-                      placeholder="Contoh: React, PHP 8, Figma..."
-                      style={{ flex: 1 }}
-                    />
-                    <button
-                      className="ghost"
-                      onClick={handleAddSkill}
-                      disabled={!newSkill.trim()}
-                      style={{ width: 'auto', whiteSpace: 'nowrap' }}
-                    >+ Tambah</button>
-                  </div>
-                </div>
-              </>
-            )}
+        {/* Tambah Agent */}
+        <div className="card">
+          <h3>Tambah Agent</h3>
+          <div className="row" style={{ marginTop: 0 }}>
+            <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Nama" />
+            <input value={newRole} onChange={(e) => setNewRole(e.target.value)} placeholder="Peran" />
           </div>
+          <div className="row">
+            <button className="ghost" onClick={handleAddEmployee} disabled={adding || !newName.trim()}>
+              {adding ? 'Menambahkan…' : '+ Tambah Agent'}
+            </button>
+          </div>
+        </div>
 
-          <div className="card">
-            <h3>Tambah Anggota Tim</h3>
-            <div className="row" style={{ marginTop: 0 }}>
-              <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Nama" />
-              <input value={newRole} onChange={(e) => setNewRole(e.target.value)} placeholder="Peran" />
-            </div>
-            <div className="row">
-              <button className="ghost" onClick={handleAddEmployee} disabled={adding || !newName.trim()}>
-                {adding ? 'Menambahkan...' : '+ Tambah ke Meja Kosong'}
-              </button>
-            </div>
-          </div>
-        </aside>
       </div>
     </div>
   );

@@ -1,23 +1,13 @@
-let csrfToken = '';
-
-export function setCsrfToken(token) {
-  if (token) csrfToken = token;
-}
-
 export async function apiFetch(path, options = {}) {
   const headers = { ...(options.headers || {}) };
   const isFormData = options.body instanceof FormData;
   if (!isFormData && options.body && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
-  if (csrfToken && options.method && !['GET', 'HEAD', 'OPTIONS'].includes(options.method.toUpperCase())) {
-    headers['X-CSRF-Token'] = csrfToken;
-  }
 
   const res = await fetch('/api' + path, {
     ...options,
     headers,
-    credentials: 'include',
   });
 
   const text = await res.text();

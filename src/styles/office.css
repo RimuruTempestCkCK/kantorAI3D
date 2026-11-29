@@ -23,26 +23,59 @@ body {
   min-height: 100vh;
 }
 
-.shell { max-width: 1360px; margin: 0 auto; padding: 14px 16px 28px; }
-.topbar {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line);
-  border-radius: 16px; padding: 10px 14px; margin-bottom: 14px;
+/* ═══════════════════════════════════════
+   SHELL & LAYOUT
+═══════════════════════════════════════ */
+.shell {
+  max-width: 1760px;
+  margin: 0 auto;
+  padding: 12px 16px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
-.brand { display: flex; align-items: center; gap: 10px; }
-.brand h1 { margin: 0; font-size: 18px; }
-.brand small { display: block; color: var(--mut); font-weight: 400; font-size: 11.5px; }
 
-.nav { display: flex; gap: 6px; flex-wrap: wrap; }
-.nav button {
-  width: auto; background: var(--panel2); color: var(--mut);
-  border: 1px solid var(--line); padding: 6px 11px; border-radius: 10px;
-  font-weight: 600; font-size: 12.5px;
+/* ── Office dashboard ── */
+.office-wrap { display: flex; flex-direction: column; gap: 14px; }
+
+/* Boss bar (instruksi singkat satu baris di bawah office) */
+.boss-bar { padding: 10px 14px; }
+
+/* Grid panel bawah */
+.bottom-menus {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  align-items: start;
 }
-.nav button.active { background: var(--acc); color: #1a1f4d; border-color: var(--acc); }
 
-.app { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; }
-@media (max-width: 960px) { .app { grid-template-columns: 1fr; } }
+/* ── Chat ── */
+.chat-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ── Bottom nav ── */
+.bottom-nav {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.bottom-nav button {
+  width: auto;
+  background: var(--panel2);
+  color: var(--mut);
+  border: 1px solid var(--line);
+  padding: 8px 20px;
+  border-radius: 12px;
+  font-weight: 600;
+  font-size: 13px;
+}
+.bottom-nav button.active { background: var(--acc); color: #1a1f4d; border-color: var(--acc); }
+.bottom-nav button:hover:not(:disabled) { filter: brightness(1.1); }
 
 .stage {
   background: linear-gradient(180deg, #0d1240, #080b26);
@@ -117,11 +150,15 @@ table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #2c389466; vertical-align: top; }
 th { color: var(--mut); font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; }
 
-.chat-layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 14px; min-height: 540px; }
-@media (max-width: 820px) { .chat-layout { grid-template-columns: 1fr; } }
 .chat-messages {
-  background: #0b0f30; border: 1px solid var(--line); border-radius: 12px;
-  padding: 12px; height: 380px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+  background: #0b0f30;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 .msg { max-width: 85%; padding: 9px 12px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; font-size: 13.5px; }
 .msg.user { align-self: flex-end; background: #233282; border: 1px solid #3c4fb8; }

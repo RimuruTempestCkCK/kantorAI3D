@@ -13,6 +13,7 @@ if (!str_starts_with($uriPath, '/api')) {
     $spaFile = __DIR__ . '/index.html';
     if (is_file($spaFile)) {
         header('Content-Type: text/html; charset=utf-8');
+        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
         readfile($spaFile);
         exit;
     }
@@ -32,7 +33,6 @@ require_once $appRoot . '/Core/Response.php';
 require_once $appRoot . '/Core/Request.php';
 require_once $appRoot . '/Core/Router.php';
 require_once $appRoot . '/Core/Auth.php';
-require_once $appRoot . '/Core/Csrf.php';
 require_once $appRoot . '/Core/RateLimiter.php';
 require_once $appRoot . '/Core/Validator.php';
 
@@ -43,7 +43,6 @@ require_once $appRoot . '/Services/ContextService.php';
 require_once $appRoot . '/Services/WorkspaceService.php';
 
 // Controllers
-require_once $appRoot . '/Controllers/AuthController.php';
 require_once $appRoot . '/Controllers/DashboardController.php';
 require_once $appRoot . '/Controllers/EmployeeController.php';
 require_once $appRoot . '/Controllers/ProjectController.php';
@@ -64,11 +63,6 @@ set_exception_handler(function (Throwable $e): void {
     Response::error($msg, 500);
 });
 
-$currentPath = Request::path();
-if ($currentPath !== '/auth/login') {
-    Csrf::verify();
-}
-
 $router = new Router();
 
 // Health check
@@ -79,11 +73,6 @@ $router->get('/health', function (): void {
         'gemini_configured' => GeminiService::isConfigured(),
     ]);
 });
-
-// Auth
-$router->post('/auth/login', [AuthController::class, 'login']);
-$router->post('/auth/logout', [AuthController::class, 'logout']);
-$router->get('/auth/me', [AuthController::class, 'me']);
 
 // Dashboard
 $router->get('/dashboard', [DashboardController::class, 'index']);
@@ -152,4 +141,4 @@ $router->get('/settings/models', [SettingsController::class, 'models']);
 $router->put('/settings', [SettingsController::class, 'update']);
 $router->post('/settings/test-gemini', [SettingsController::class, 'testGemini']);
 
-$router->dispatch(Request::method(), $currentPath);
+$router->dispatch(Request::method(), Request::path());
