@@ -143,8 +143,8 @@ final class EmployeeController
     }
 
     /**
-     * Let an individual AI Employee participate in a human-like team discussion,
-     * ask clarifying questions about requirements, and respond to Boss/teammates.
+     * Let an individual AI Employee think autonomously, make decisions,
+     * discuss naturally with teammates without templates, and choose their own movement.
      */
     public static function think(array $params): void
     {
@@ -164,12 +164,21 @@ final class EmployeeController
             Response::error('AI Employee tidak ditemukan.', 404);
         }
 
-        $pdo->prepare("UPDATE ai_employees SET status = 'working', current_task_label = ? WHERE id = ?")
-            ->execute(['Berdiskusi...', $id]);
+        // Load active teammates so this agent knows who else is in the office
+        $peersStmt = $pdo->prepare('SELECT id, name, role_title, department FROM ai_employees WHERE deleted_at IS NULL AND is_active = 1 AND id != ? ORDER BY id ASC');
+        $peersStmt->execute([$id]);
+        $peers = $peersStmt->fetchAll() ?: [];
+        $peerLines = array_map(
+            fn($p) => "- ID {$p['id']}: {$p['name']} ({$p['role_title']}" . (!empty($p['department']) ? ", {$p['department']}" : '') . ')',
+            $peers
+        );
+        $peersBlock = $peerLines
+            ? ("Rekan tim di kantor saat ini:\n" . implode("\n", $peerLines) . "\n\n")
+            : '';
 
-        // Format recent team discussion so this employee can react like a human colleague
+        // Format recent team discussion
         $threadLines = [];
-        foreach (array_slice($history, -14) as $msg) {
+        foreach (array_slice($history, -16) as $msg) {
             if (!is_array($msg) || empty($msg['text'])) {
                 continue;
             }
@@ -178,20 +187,37 @@ final class EmployeeController
             $label = $role !== '' ? "{$sender} ({$role})" : $sender;
             $threadLines[] = "- {$label}: " . mb_substr((string) $msg['text'], 0, 500);
         }
-        $threadBlock = $threadLines ? ("Percakapan tim sejauh ini:\n" . implode("\n", $threadLines) . "\n\n") : '';
+        $threadBlock = $threadLines ? ("Obrolan tim sejauh ini:\n" . implode("\n", $threadLines) . "\n\n") : '';
+
+        $modeHint = match ($mode) {
+            'initial' => 'Bos baru saja memberi instruksi singkat. Langsung tanggapi secara natural sesuai kepribadian dan keahlianmu: ambil inisiatif, buat keputusan teknis/strategis sendiri, atau lempar ide/koordinasi ke rekan tim yang relevan.',
+            'peer_discuss' => 'Ini diskusi lanjutan antar sesama tim (tanpa perlu menunggu Bos). Tanggapi ucapan rekanmu—bisa setuju, beri masukan kritis, bagi tugas, atau putuskan kesepakatan final bersama tim.',
+            default => 'Bos baru saja memberi respons/arahan tambahan. Tanggapi dengan natural, sesuaikan keputusan tim, dan lanjutkan koordinasi seperlunya.',
+        };
 
         $sysPrompt = ContextService::buildSystemPrompt($emp,
-            "GAYA BICARA: Berbicaralah seperti rekan kerja manusia di ruang meeting kantor (hangat, natural, santai tapi profesional, Bahasa Indonesia sehari-hari). Jangan kaku seperti laporan robot."
-            . "\nPERAN ANDA: {$emp['name']} — {$emp['role_title']}."
-            . "\nTUGAS DISKUSI:"
-            . ($mode === 'initial'
-                ? "\n1. Tanggapi instruksi singkat dari Bos sesuai keahlian Anda.\n2. Tanyakan 1-2 pertanyaan konkret tentang kebutuhan/kejelasan yang Anda perlukan dari Bos atau rekan tim lain agar bisa bekerja dengan tepat."
-                : "\n1. Tanggapi jawaban Bos atau pendapat rekan tim lain (sebut nama mereka jika relevan).\n2. Diskusikan kebutuhan teknis/desain/bisnis dari sudut pandang peran Anda dan tanyakan jika masih ada yang perlu disepakati.")
-            . "\nATURAN PANJANG: Maksimal 3-4 kalimat singkat atau 2-3 poin ringkas."
+            "KEPRIBADIAN & GAYA BICARA:\n"
+            . "- Berbicaralah seperti manusia sungguhan di kantor (santai, ekspresif, jujur, punya opini sendiri, Bahasa Indonesia sehari-hari yang natural).\n"
+            . "- DILARANG keras memakai format template yang seragam/kaku atau bahasa robot.\n"
+            . "- Panjang jawaban bebas dan natural sesuai konteks (bisa 1-2 kalimat singkat kalau cuma menyetujui/koordinasi cepat, atau agak detail kalau sedang menjelaskan solusi).\n\n"
+            . "OTONOMI & PENGAMBILAN KEPUTUSAN:\n"
+            . "- Bos hanya memberi arahan singkat dan mempercayakan keputusan sepenuhnya kepada kalian.\n"
+            . "- Jangan terus-terusan bertanya balik ke Bos! Ambil keputusan sendiri sesuai bidangmu, diskusikan dan sepakati langsung dengan rekan timmu.\n"
+            . "- Hanya ajukan pertanyaan ke Bos jika ada keputusan bisnis sangat krusial yang tidak bisa diputuskan tim.\n\n"
+            . "FORMAT OUTPUT WAJIB JSON VALID (tanpa markdown fence):\n"
+            . "{\n"
+            . "  \"reply\": \"ucapan naturalmu di forum diskusi\",\n"
+            . "  \"action\": \"stay\" | \"visit\" | \"roam\",\n"
+            . "  \"target_employee_id\": number atau null (wajib diisi ID rekan jika action == 'visit'),\n"
+            . "  \"bubble\": \"status singkat max 5 kata di atas kepala (contoh: 'Oke, gw handle API', 'Nyapa Raka bentar', 'Sepakat!')\",\n"
+            . "  \"need_peer_reply\": true | false (true jika kamu melempar pertanyaan/ide ke rekan dan butuh diskusi lanjut, false jika sudah cukup/sepakat),\n"
+            . "  \"next_speaker_id\": number atau null (ID rekan yang kamu ajak bicara/lempar bola, atau null)\n"
+            . "}"
         );
 
-        $prompt = "Topik / Instruksi Bos:\n\"{$instruction}\"\n\n{$threadBlock}"
-            . "Sekarang giliran Anda ({$emp['name']} - {$emp['role_title']}) berbicara di diskusi tim:";
+        $prompt = "Instruksi Bos:\n\"{$instruction}\"\n\n{$peersBlock}{$threadBlock}"
+            . "Konteks giliranmu: {$modeHint}\n"
+            . "Sekarang giliranmu ({$emp['name']} — {$emp['role_title']}). Jawab dalam JSON:";
 
         $result = GeminiService::generate(
             [['role' => 'user', 'parts' => [['text' => $prompt]]]],
@@ -200,7 +226,8 @@ final class EmployeeController
             [
                 'user_id' => (int) $user['id'],
                 'employee_id' => $id,
-                'temperature' => 0.85,
+                'temperature' => 0.92,
+                'json' => true,
             ]
         );
 
@@ -210,8 +237,41 @@ final class EmployeeController
             Response::error($result['error'] ?? 'AI Employee gagal merespons.', 502);
         }
 
-        $pdo->prepare("UPDATE ai_employees SET status = 'idle', current_task_label = 'Aktif berdiskusi', tasks_completed = tasks_completed + 1 WHERE id = ?")
-            ->execute([$id]);
+        $rawText = trim((string) $result['text']);
+        $parsed = json_decode($rawText, true);
+        if (!is_array($parsed) && preg_match('/(\{[\s\S]*\})/', $rawText, $m)) {
+            $parsed = json_decode($m[1], true);
+        }
+
+        $reply = is_array($parsed) && !empty($parsed['reply'])
+            ? trim((string) $parsed['reply'])
+            : $rawText;
+        $action = is_array($parsed) && in_array($parsed['action'] ?? '', ['stay', 'visit', 'roam'], true)
+            ? (string) $parsed['action']
+            : 'stay';
+        $targetId = is_array($parsed) && !empty($parsed['target_employee_id'])
+            ? (int) $parsed['target_employee_id']
+            : null;
+        if ($targetId === $id) {
+            $targetId = null;
+            if ($action === 'visit') {
+                $action = 'stay';
+            }
+        }
+        $bubble = is_array($parsed) && !empty($parsed['bubble'])
+            ? mb_substr(trim((string) $parsed['bubble']), 0, 48)
+            : mb_substr($reply, 0, 45) . (mb_strlen($reply) > 45 ? '...' : '');
+        $needPeerReply = is_array($parsed) ? (bool) ($parsed['need_peer_reply'] ?? false) : false;
+        $nextSpeakerId = is_array($parsed) && !empty($parsed['next_speaker_id'])
+            ? (int) $parsed['next_speaker_id']
+            : null;
+        if ($nextSpeakerId === $id) {
+            $nextSpeakerId = null;
+        }
+
+        $taskLabel = $action === 'visit' ? 'Koordinasi dgn rekan' : ($action === 'roam' ? 'Cari inspirasi' : 'Aktif');
+        $pdo->prepare("UPDATE ai_employees SET status = 'idle', current_task_label = ?, tasks_completed = tasks_completed + 1 WHERE id = ?")
+            ->execute([$taskLabel, $id]);
 
         ActivityLogger::log('employee_thought', "{$emp['name']} ({$emp['role_title']}) menyampaikan pendapat di diskusi tim.", (int) $user['id'], $id);
 
@@ -219,7 +279,12 @@ final class EmployeeController
             'employee_id' => $id,
             'name' => $emp['name'],
             'role_title' => $emp['role_title'],
-            'output' => $result['text'],
+            'output' => $reply,
+            'action' => $action,
+            'target_employee_id' => $targetId,
+            'bubble' => $bubble,
+            'need_peer_reply' => $needPeerReply,
+            'next_speaker_id' => $nextSpeakerId,
             'total_tokens' => $result['total_tokens'],
             'latency_ms' => $result['latency_ms'],
         ]);

@@ -387,7 +387,7 @@ function Workstation({
    Main component
    ═══════════════════════════════════════════════════ */
 export default function IsometricOffice({
-  employees, selectedId, onSelect, bubbles, boardNotes = [], isDiscussing = false,
+  employees, selectedId, onSelect, bubbles, boardNotes = [], isDiscussing = false, agentMoves = {},
 }) {
   /* ── Clock ── */
   const now = new Date();
@@ -434,10 +434,11 @@ export default function IsometricOffice({
    *   isHost        – they are the seated listener this round
    * }
    */
-  const walkRef      = useRef({});
-  const isDiscRef    = useRef(isDiscussing);
-  const hostIdsRef   = useRef(new Set());   // IDs of listeners this round
-  const rafRef       = useRef(null);
+  const walkRef       = useRef({});
+  const hostIdsRef    = useRef(new Set());
+  const lastMoveTsRef = useRef({});
+  const returnTimers  = useRef({});
+  const rafRef        = useRef(null);
 
   /* ── Initialize walkRef entries whenever layout changes ── */
   useEffect(() => {
@@ -452,112 +453,67 @@ export default function IsometricOffice({
     });
   }, [employees, layout]);
 
-  /* ── React to discussion start / end ── */
+  /* ── Autonomous movement: each agent moves only when it decides to (visit / roam / stay) ── */
   useEffect(() => {
-    const wasDiscussing = isDiscRef.current;
-    isDiscRef.current = isDiscussing;
+    const sendHome = (empId) => {
+      const st   = walkRef.current[empId];
+      const info = layout[empId];
+      if (!st || !info) return;
+      if (st.walking && !st.returning) {
+        st.returning = true;
+        st.moving    = true;
+        st.waypoints = buildRoomPath(st.targetRoom || info.room, info.room, [info.seatX, info.seatY]);
+      }
+    };
 
-    /* Ensure all walk entries exist before we mutate them */
-    employees.forEach(emp => {
-      const info = layout[emp.id];
-      if (!info || walkRef.current[emp.id]) return;
-      walkRef.current[emp.id] = {
-        x: info.seatX, y: info.seatY,
-        walking: false, moving: false, returning: false,
-        waypoints: [], targetRoom: info.room, isHost: false,
-      };
-    });
+    Object.entries(agentMoves).forEach(([idStr, move]) => {
+      const empId = Number(idStr);
+      if (!move || !move.ts || lastMoveTsRef.current[empId] === move.ts) return;
+      lastMoveTsRef.current[empId] = move.ts;
 
-    if (isDiscussing && !wasDiscussing && employees.length > 1) {
-      /* ── DISCUSSION STARTED: plan who visits whom ── */
-      hostIdsRef.current = new Set();
-      const visitors = [];
+      const vSt   = walkRef.current[empId];
+      const vInfo = layout[empId];
+      if (!vSt || !vInfo) return;
 
-      /* Reset isHost for everyone */
-      Object.values(walkRef.current).forEach(st => { st.isHost = false; });
-
-      const byRole = re =>
-        employees.find(e => re.test(`${e.role_title} ${e.department} ${e.name}`.toLowerCase()));
-
-      const programmer = byRole(/program|engineer|dev/);
-      const designer   = byRole(/design|ui|ux/);
-      const marketing  = byRole(/market|growth/);
-      const researcher = byRole(/research|riset/);
-      const qa         = byRole(/qa|quality/);
-      const manager    = byRole(/manager|manajemen/);
-      const doc        = byRole(/doc|operat|content/);
-
-      /* Define visitor→host pairs based on natural collaboration */
-      const candidatePairs = [
-        [designer,   programmer],   // Designer pergi ke Programmer
-        [researcher, qa || manager],// Researcher pergi ke QA atau Manager
-        [doc,        manager || programmer], // Documentation pergi ke Manager
-        [marketing,  manager],      // Marketing pergi ke Manager / Ruang Bos
-      ];
-
-      const usedVisitors = new Set();
-      const usedHosts    = new Set();
-
-      candidatePairs.forEach(([visitor, host]) => {
-        if (!visitor || !host) return;
-        if (visitor.id === host.id) return;
-        if (usedVisitors.has(visitor.id) || usedHosts.has(host.id)) return;
-        usedVisitors.add(visitor.id);
-        usedHosts.add(host.id);
-        visitors.push({ visitor, host });
-      });
-
-      /* Fallback: pair up remaining employees if no named pairs matched */
-      if (visitors.length === 0) {
-        const half = Math.ceil(employees.length / 2);
-        for (let i = 0; i < half; i++) {
-          const v = employees[i];
-          const h = employees[employees.length - 1 - i];
-          if (!v || !h || v.id === h.id) continue;
-          visitors.push({ visitor: v, host: h });
-        }
+      if (returnTimers.current[empId]) {
+        clearTimeout(returnTimers.current[empId]);
+        delete returnTimers.current[empId];
       }
 
-      /* Dispatch each visitor toward their host's desk */
-      visitors.forEach(({ visitor, host }) => {
-        const vSt   = walkRef.current[visitor.id];
-        const vInfo = layout[visitor.id];
-        const hInfo = layout[host.id];
-        if (!vSt || !vInfo || !hInfo) return;
-
-        /* Mark host as listener */
-        const hSt = walkRef.current[host.id];
+      if (move.action === 'visit' && move.targetId && layout[move.targetId]) {
+        const hInfo = layout[move.targetId];
+        const hSt   = walkRef.current[move.targetId];
         if (hSt) hSt.isHost = true;
-        hostIdsRef.current.add(host.id);
+        hostIdsRef.current.add(move.targetId);
 
-        /* Stand beside the host's desk (slightly to the +x side) */
-        const standXY = [hInfo.deskX + hInfo.deskX > 6 ? -0.6 : 1.9, hInfo.deskY + 0.4];
-        const path    = buildRoomPath(vInfo.room, hInfo.room, standXY);
+        const standXY = [hInfo.deskX > 6 ? hInfo.deskX - 0.6 : hInfo.deskX + 1.9, hInfo.deskY + 0.4];
+        vSt.walking    = true;
+        vSt.moving     = true;
+        vSt.returning  = false;
+        vSt.targetRoom = hInfo.room;
+        vSt.waypoints  = buildRoomPath(vInfo.room, hInfo.room, standXY);
+        vSt.isHost     = false;
 
-        vSt.walking     = true;
-        vSt.moving      = true;
-        vSt.returning   = false;
-        vSt.targetRoom  = hInfo.room;
-        vSt.waypoints   = path;
-        vSt.isHost      = false;
-      });
+        returnTimers.current[empId] = setTimeout(() => {
+          if (hSt) hSt.isHost = false;
+          hostIdsRef.current.delete(move.targetId);
+          sendHome(empId);
+        }, 9000);
+      } else if (move.action === 'roam') {
+        const roamXY = [vInfo.deskX + 1.4, vInfo.deskY + 1.2];
+        vSt.walking    = true;
+        vSt.moving     = true;
+        vSt.returning  = false;
+        vSt.targetRoom = vInfo.room;
+        vSt.waypoints  = [roamXY];
+        vSt.isHost     = false;
 
-    } else if (!isDiscussing && wasDiscussing) {
-      /* ── DISCUSSION ENDED: everyone walks back to their chair ── */
-      hostIdsRef.current = new Set();
-      employees.forEach(emp => {
-        const st   = walkRef.current[emp.id];
-        const info = layout[emp.id];
-        if (!st || !info) return;
-        st.isHost = false;
-        if (st.walking && !st.returning) {
-          st.returning  = true;
-          st.moving     = true;
-          st.waypoints  = buildRoomPath(st.targetRoom || info.room, info.room, [info.seatX, info.seatY]);
-        }
-      });
-    }
-  }, [isDiscussing, employees, layout]);
+        returnTimers.current[empId] = setTimeout(() => sendHome(empId), 6500);
+      } else if (move.action === 'stay') {
+        sendHome(empId);
+      }
+    });
+  }, [agentMoves, layout]);
 
   /* ── Single RAF loop: advances walk positions, drives animTime ── */
   useEffect(() => {
@@ -716,7 +672,7 @@ export default function IsometricOffice({
     if (!info) return;
     const ws = walkStates[emp.id];
     const isWalking   = Boolean(ws?.walking);
-    const isListening = Boolean(ws?.isHost) && isDiscussing;
+    const isListening = Boolean(ws?.isHost);
 
     renderItems.push({
       key: `ws-${emp.id}`,

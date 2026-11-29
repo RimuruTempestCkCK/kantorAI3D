@@ -102,6 +102,7 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
   const [replyText, setReplyText]     = useState('');
   const [running, setRunning]         = useState(false);
   const [bubbles, setBubbles]         = useState({});
+  const [agentMoves, setAgentMoves]   = useState({});
   const [thread, setThread]           = useState([]);
   const [topic, setTopic]             = useState('');
   const [newName, setNewName]         = useState('');
@@ -127,65 +128,86 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
     }, ms);
   }
 
-  /* Inject placeholder "thinking" cards for every agent, then stream responses in */
-  const runDiscussionRound = useCallback(async (activeTopic, currentHistory, mode) => {
+  /* Run natural turn-based discussion where each agent reacts to teammates & chooses its own movement */
+  const runDiscussionRound = useCallback(async (activeTopic, initialHistory, mode, speakerIds = null, autoRoundsLeft = 1) => {
     const activeAgents = employees.filter((e) => Number(e.is_active) !== 0);
     if (!activeAgents.length) { notify('Tidak ada anggota tim yang aktif.', true); return; }
 
+    const speakers = Array.isArray(speakerIds) && speakerIds.length > 0
+      ? activeAgents.filter((e) => speakerIds.includes(e.id))
+      : activeAgents;
+    if (!speakers.length) return;
+
     setRunning(true);
+    let workingThread = [...initialHistory];
+    const requestedNextIds = new Set();
+    let anyNeedsPeer = false;
 
-    /* 1. Inject a "thinking" placeholder card for each agent immediately */
-    const placeholders = activeAgents.map((emp) => ({
-      id:          `ph-${emp.id}`,
-      employee_id: emp.id,
-      sender:      emp.name,
-      role:        emp.role_title,
-      status:      'thinking',
-      text:        '',
-      isBoss:      false,
-      isError:     false,
-      latency_ms:  0,
-    }));
+    for (const emp of speakers) {
+      const msgId = `msg-${emp.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const placeholder = {
+        id:          msgId,
+        employee_id: emp.id,
+        sender:      emp.name,
+        role:        emp.role_title,
+        status:      'thinking',
+        text:        '',
+        isBoss:      false,
+        isError:     false,
+        latency_ms:  0,
+      };
+      setThread((prev) => [...prev, placeholder]);
 
-    setThread((prev) => [...prev, ...placeholders]);
+      try {
+        const res = await apiFetch(`/employees/${emp.id}/think`, {
+          method: 'POST',
+          body: JSON.stringify({ instruction: activeTopic, mode, history: workingThread }),
+        });
+        const data = res.data || {};
+        const text = data.output || '';
+        const bubbleText = data.bubble || (text.slice(0, 45) + (text.length > 45 ? '...' : ''));
 
-    /* Show bubble on isometric map */
-    activeAgents.forEach((emp) =>
-      showBubble(emp.id, mode === 'initial' ? 'Lagi mikir nih...' : 'Balas dulu...', 30000)
-    );
-
-    /* 2. Fire all agents in parallel; each updates its own placeholder as it finishes */
-    await Promise.allSettled(
-      activeAgents.map(async (emp) => {
-        try {
-          const res = await apiFetch(`/employees/${emp.id}/think`, {
-            method: 'POST',
-            body: JSON.stringify({ instruction: activeTopic, mode, history: currentHistory }),
-          });
-          const data = res.data || {};
-          const text = data.output || '';
-          showBubble(emp.id, text.slice(0, 50) + (text.length > 50 ? '...' : ''), 7000);
-
-          /* Replace placeholder → done, triggering typewriter */
-          setThread((prev) =>
-            prev.map((m) =>
-              m.id === `ph-${emp.id}`
-                ? { ...m, status: 'done', text, latency_ms: data.latency_ms || 0 }
-                : m
-            )
-          );
-        } catch (err) {
-          showBubble(emp.id, 'Gagal merespons', 4500);
-          setThread((prev) =>
-            prev.map((m) =>
-              m.id === `ph-${emp.id}`
-                ? { ...m, status: 'error', text: err.message || 'Gagal', isError: true }
-                : m
-            )
-          );
+        if (bubbleText) {
+          showBubble(emp.id, bubbleText, 7500);
         }
-      })
-    );
+
+        if (data.action && data.action !== 'stay') {
+          setAgentMoves((prev) => ({
+            ...prev,
+            [emp.id]: {
+              action: data.action,
+              targetId: data.target_employee_id || null,
+              ts: Date.now(),
+            },
+          }));
+        }
+
+        if (data.need_peer_reply) anyNeedsPeer = true;
+        if (data.next_speaker_id) requestedNextIds.add(Number(data.next_speaker_id));
+
+        const doneMsg = { ...placeholder, status: 'done', text, latency_ms: data.latency_ms || 0 };
+        workingThread = [...workingThread, doneMsg];
+        setThread((prev) => prev.map((m) => (m.id === msgId ? doneMsg : m)));
+      } catch (err) {
+        showBubble(emp.id, 'Gagal merespons', 4000);
+        setThread((prev) =>
+          prev.map((m) =>
+            m.id === msgId
+              ? { ...m, status: 'error', text: err.message || 'Gagal', isError: true }
+              : m
+          )
+        );
+      }
+    }
+
+    // Autonomous peer-to-peer follow-up if agents want to discuss & decide among themselves
+    if (autoRoundsLeft > 0 && (anyNeedsPeer || requestedNextIds.size > 0)) {
+      const nextSpeakers = requestedNextIds.size > 0
+        ? Array.from(requestedNextIds)
+        : activeAgents.slice(0, Math.min(3, activeAgents.length)).map((e) => e.id);
+      await runDiscussionRound(activeTopic, workingThread, 'peer_discuss', nextSpeakers, autoRoundsLeft - 1);
+      return;
+    }
 
     setRunning(false);
     await onRefresh();
@@ -202,7 +224,7 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
     setTopic(text);
     setInstruction('');
     setThread(newThread);
-    await runDiscussionRound(text, newThread, 'initial');
+    await runDiscussionRound(text, newThread, 'initial', null, 1);
   }
 
   async function handleBossReply() {
@@ -215,12 +237,12 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
     const nextThread = [...thread, bossMsg];
     setThread(nextThread);
     setReplyText('');
-    await runDiscussionRound(topic, nextThread, 'reply');
+    await runDiscussionRound(topic, nextThread, 'reply', null, 1);
   }
 
   async function handlePeerFollowUp() {
     if (!topic || !thread.length) return;
-    await runDiscussionRound(topic, thread, 'peer_discuss');
+    await runDiscussionRound(topic, thread, 'peer_discuss', null, 0);
   }
 
   async function handleUpdateEmployee(field, value) {
@@ -303,6 +325,7 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
             bubbles={bubbles}
             boardNotes={boardNotes}
             isDiscussing={running}
+            agentMoves={agentMoves}
           />
 
           {/* Discussion thread */}
