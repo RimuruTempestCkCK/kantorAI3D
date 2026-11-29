@@ -107,6 +107,7 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
   const [newName, setNewName]         = useState('');
   const [newRole, setNewRole]         = useState('');
   const [adding, setAdding]           = useState(false);
+  const [newSkill, setNewSkill]       = useState('');
   const { models: availableModels }   = useGeminiModels();
 
   const threadRef = useRef(null);
@@ -249,6 +250,30 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
     try {
       await apiFetch(`/employees/${selected.id}`, { method: 'DELETE' });
       setSelectedId(null); notify(`${selected.name} dihapus.`); await onRefresh();
+    } catch (err) { notify(err.message, true); }
+  }
+
+  async function handleAddSkill() {
+    const skill = newSkill.trim();
+    if (!skill || !selected) return;
+    const current = Array.isArray(selected.skills) ? selected.skills : [];
+    if (current.includes(skill)) { setNewSkill(''); return; }
+    const updated = [...current, skill];
+    try {
+      await apiFetch(`/employees/${selected.id}`, { method: 'PUT', body: JSON.stringify({ skills: updated }) });
+      setNewSkill('');
+      notify(`Skill "${skill}" ditambahkan ke ${selected.name}.`);
+      await onRefresh();
+    } catch (err) { notify(err.message, true); }
+  }
+
+  async function handleRemoveSkill(skill) {
+    if (!selected) return;
+    const updated = (Array.isArray(selected.skills) ? selected.skills : []).filter((s) => s !== skill);
+    try {
+      await apiFetch(`/employees/${selected.id}`, { method: 'PUT', body: JSON.stringify({ skills: updated }) });
+      notify(`Skill "${skill}" dihapus.`);
+      await onRefresh();
     } catch (err) { notify(err.message, true); }
   }
 
@@ -395,6 +420,54 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
                     <button className="danger" onClick={handleDeleteEmployee}>Hapus Agent</button>
                   </div>
                 )}
+
+                {/* ── Skills Panel ── */}
+                <div style={{ marginTop: 10 }}>
+                  <h3 style={{ marginBottom: 6 }}>Keahlian (Skills)</h3>
+                  <p className="hint" style={{ marginTop: 0, marginBottom: 6 }}>
+                    Skill ini diinjeksi ke system prompt Gemini — agent akan menggunakannya sebagai sudut pandang utama saat menjawab & mengerjakan task.
+                  </p>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 8 }}>
+                    {(Array.isArray(selected.skills) ? selected.skills : []).map((skill) => (
+                      <span
+                        key={skill}
+                        style={{
+                          display: 'inline-flex', alignItems: 'center', gap: 4,
+                          background: 'var(--panel2)', border: '1px solid var(--line)',
+                          borderRadius: 20, padding: '3px 10px', fontSize: 11,
+                        }}
+                      >
+                        {skill}
+                        <button
+                          onClick={() => handleRemoveSkill(skill)}
+                          style={{
+                            background: 'none', border: 'none', color: 'var(--err)',
+                            cursor: 'pointer', padding: '0 2px', fontSize: 13, lineHeight: 1,
+                          }}
+                          title={`Hapus skill ${skill}`}
+                        >×</button>
+                      </span>
+                    ))}
+                    {(Array.isArray(selected.skills) ? selected.skills : []).length === 0 && (
+                      <span className="hint">Belum ada skill — tambahkan di bawah.</span>
+                    )}
+                  </div>
+                  <div className="row" style={{ marginTop: 0 }}>
+                    <input
+                      value={newSkill}
+                      onChange={(e) => setNewSkill(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter' && newSkill.trim()) handleAddSkill(); }}
+                      placeholder="Contoh: React, PHP 8, Figma..."
+                      style={{ flex: 1 }}
+                    />
+                    <button
+                      className="ghost"
+                      onClick={handleAddSkill}
+                      disabled={!newSkill.trim()}
+                      style={{ width: 'auto', whiteSpace: 'nowrap' }}
+                    >+ Tambah</button>
+                  </div>
+                </div>
               </>
             )}
           </div>

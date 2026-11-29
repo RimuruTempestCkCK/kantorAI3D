@@ -100,10 +100,22 @@ final class EmployeeController
         $systemInstruction = isset($data['system_instruction']) ? Validator::requireString($data, 'system_instruction', 5, 10000) : $emp['system_instruction'];
         $isActive = isset($data['is_active']) ? ((int) (bool) $data['is_active']) : (int) $emp['is_active'];
 
+        // Skills — array of non-empty strings, max 20 items, each max 80 chars
+        if (array_key_exists('skills', $data)) {
+            $rawSkills = is_array($data['skills']) ? $data['skills'] : [];
+            $cleanSkills = array_values(array_filter(
+                array_map(fn($s) => mb_substr(trim((string) $s), 0, 80), $rawSkills),
+                fn($s) => $s !== ''
+            ));
+            $skills = json_encode(array_slice($cleanSkills, 0, 20));
+        } else {
+            $skills = $emp['skills'];
+        }
+
         $upd = $pdo->prepare(
-            'UPDATE ai_employees SET name = ?, role_title = ?, status = ?, gemini_model = ?, current_task_label = ?, system_instruction = ?, is_active = ? WHERE id = ?'
+            'UPDATE ai_employees SET name = ?, role_title = ?, status = ?, gemini_model = ?, current_task_label = ?, system_instruction = ?, is_active = ?, skills = ? WHERE id = ?'
         );
-        $upd->execute([$name, $roleTitle, $status, $model, $taskLabel, $systemInstruction, $isActive, $id]);
+        $upd->execute([$name, $roleTitle, $status, $model, $taskLabel, $systemInstruction, $isActive, $skills, $id]);
 
         ActivityLogger::log('employee_updated', "Konfigurasi AI Employee {$name} diperbarui.", (int) $user['id'], $id);
         Response::ok(['id' => $id], 'AI Employee diperbarui.');
@@ -168,14 +180,15 @@ final class EmployeeController
         }
         $threadBlock = $threadLines ? ("Percakapan tim sejauh ini:\n" . implode("\n", $threadLines) . "\n\n") : '';
 
-        $sysPrompt = ($emp['system_instruction'] ?? "Anda adalah {$emp['name']} ({$emp['role_title']}).")
-            . "\n\nGAYA BICARA: Berbicaralah seperti rekan kerja manusia di ruang meeting kantor (hangat, natural, santai tapi profesional, Bahasa Indonesia sehari-hari). Jangan kaku seperti laporan robot."
+        $sysPrompt = ContextService::buildSystemPrompt($emp,
+            "GAYA BICARA: Berbicaralah seperti rekan kerja manusia di ruang meeting kantor (hangat, natural, santai tapi profesional, Bahasa Indonesia sehari-hari). Jangan kaku seperti laporan robot."
             . "\nPERAN ANDA: {$emp['name']} — {$emp['role_title']}."
             . "\nTUGAS DISKUSI:"
             . ($mode === 'initial'
                 ? "\n1. Tanggapi instruksi singkat dari Bos sesuai keahlian Anda.\n2. Tanyakan 1-2 pertanyaan konkret tentang kebutuhan/kejelasan yang Anda perlukan dari Bos atau rekan tim lain agar bisa bekerja dengan tepat."
                 : "\n1. Tanggapi jawaban Bos atau pendapat rekan tim lain (sebut nama mereka jika relevan).\n2. Diskusikan kebutuhan teknis/desain/bisnis dari sudut pandang peran Anda dan tanyakan jika masih ada yang perlu disepakati.")
-            . "\nATURAN PANJANG: Maksimal 3-4 kalimat singkat atau 2-3 poin ringkas.";
+            . "\nATURAN PANJANG: Maksimal 3-4 kalimat singkat atau 2-3 poin ringkas."
+        );
 
         $prompt = "Topik / Instruksi Bos:\n\"{$instruction}\"\n\n{$threadBlock}"
             . "Sekarang giliran Anda ({$emp['name']} - {$emp['role_title']}) berbicara di diskusi tim:";

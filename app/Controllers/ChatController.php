@@ -146,10 +146,9 @@ final class ChatController
 
         $projectId = $conv['project_id'] ? (int) $conv['project_id'] : null;
         $extraContext = ContextService::buildContext($content, $projectId);
-        $systemInstruction = $emp['system_instruction'];
-        if ($extraContext !== '') {
-            $systemInstruction .= "\n\n" . $extraContext;
-        }
+        $systemInstruction = ContextService::buildSystemPrompt($emp,
+            $extraContext !== '' ? $extraContext : null
+        );
 
         $pdo->prepare("UPDATE ai_employees SET status = 'working', current_task_label = 'Membalas chat...' WHERE id = ?")
             ->execute([(int) $emp['id']]);

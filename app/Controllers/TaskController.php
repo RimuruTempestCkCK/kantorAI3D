@@ -161,9 +161,11 @@ final class TaskController
         }
         $userPrompt .= "\nBerikan hasil kerja yang lengkap, terstruktur (Markdown), dan siap digunakan.";
 
+        $systemPrompt = ContextService::buildSystemPrompt($emp);
+
         $res = GeminiService::generate(
             [['role' => 'user', 'parts' => [['text' => $userPrompt]]]],
-            $emp['system_instruction'],
+            $systemPrompt,
             $emp['gemini_model'],
             [
                 'user_id' => (int) $user['id'],

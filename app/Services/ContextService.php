@@ -4,9 +4,58 @@ declare(strict_types=1);
 /**
  * Builds bounded, relevant context from Memories and Knowledge Base documents
  * without sending unbounded data to Gemini.
+ *
+ * Also provides buildSystemPrompt() which enriches an employee's base
+ * system_instruction with their skills so Gemini actually uses them.
  */
 final class ContextService
 {
+    /**
+     * Build a fully-enriched system prompt for an AI employee.
+     *
+     * Appends a structured KEAHLIAN (skills) block so Gemini is aware of
+     * the agent's expertise and prioritises it in every response.
+     *
+     * @param array       $emp        Row from ai_employees (must include system_instruction & skills)
+     * @param string|null $extraSuffix Optional extra text appended after the skills block
+     * @return string
+     */
+    public static function buildSystemPrompt(array $emp, ?string $extraSuffix = null): string
+    {
+        $base = trim((string) ($emp['system_instruction'] ?? ''));
+        if ($base === '') {
+            $base = "Anda adalah {$emp['name']} ({$emp['role_title']}) di Kantor AI.";
+        }
+
+        // Decode skills — stored as JSON array of strings
+        $rawSkills = $emp['skills'] ?? null;
+        $skillList = [];
+        if (is_string($rawSkills) && $rawSkills !== '') {
+            $decoded = json_decode($rawSkills, true);
+            if (is_array($decoded)) {
+                $skillList = array_filter(array_map('trim', $decoded));
+            }
+        } elseif (is_array($rawSkills)) {
+            $skillList = array_filter(array_map('trim', $rawSkills));
+        }
+
+        $prompt = $base;
+
+        if (!empty($skillList)) {
+            $skillBullets = implode("\n", array_map(fn($s) => "  • {$s}", $skillList));
+            $prompt .= "\n\nKEAHLIAN ANDA:\n{$skillBullets}"
+                     . "\n\nGunakan keahlian di atas sebagai sudut pandang utama ketika menjawab, mengerjakan task, atau berdiskusi."
+                     . " Jika task berada dalam lingkup keahlian Anda, berikan solusi teknis yang mendalam dan spesifik."
+                     . " Jika di luar keahlian Anda, akui dengan jujur dan arahkan ke kolega yang lebih tepat.";
+        }
+
+        if ($extraSuffix !== null && trim($extraSuffix) !== '') {
+            $prompt .= "\n\n" . trim($extraSuffix);
+        }
+
+        return $prompt;
+    }
+
     public static function buildContext(string $queryText, ?int $projectId = null): string
     {
         $pdo = Database::connection();
