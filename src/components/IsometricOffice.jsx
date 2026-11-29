@@ -280,6 +280,22 @@ export default function IsometricOffice({
   const prevMeetingRef = useRef(false);
   const rafRef = useRef(null);
 
+  /* ── Break Time State (2-minute cafe break every 10 minutes) ── */
+  const BREAK_DURATION_MS = 120_000; // 2 menit
+  const BREAK_INTERVAL_MS = 600_000; // setiap 10 menit
+  const [breakActive, setBreakActive] = useState(false);
+  const [breakCountdown, setBreakCountdown] = useState(0); // detik tersisa
+  const breakRef = useRef({ active: false, endAt: 0 });
+  const breakCountdownRef = useRef(null);
+  const breakEndTimerRef = useRef(null);
+  const breakDispatchTimersRef = useRef([]);
+
+  const formatBreakTime = (sec) => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
+
   /* Initialize walkRef for new employees */
   useEffect(() => {
     employees.forEach((emp) => {
@@ -361,10 +377,137 @@ export default function IsometricOffice({
     }
   };
 
+  /* ── Akhiri Break Time lebih awal atau saat rapat dimulai ── */
+  const endBreakEarly = (returnToDesk = true) => {
+    if (breakCountdownRef.current) {
+      clearInterval(breakCountdownRef.current);
+      breakCountdownRef.current = null;
+    }
+    if (breakEndTimerRef.current) {
+      clearTimeout(breakEndTimerRef.current);
+      breakEndTimerRef.current = null;
+    }
+    breakDispatchTimersRef.current.forEach((t) => clearTimeout(t));
+    breakDispatchTimersRef.current = [];
+    breakRef.current.active = false;
+    setBreakActive(false);
+    setBreakCountdown(0);
+
+    if (returnToDesk) {
+      employees.forEach((emp) => {
+        const st = walkRef.current[emp.id];
+        const info = layout[emp.id];
+        if (!st || !info) return;
+        if (returnTimers.current[emp.id]) {
+          clearTimeout(returnTimers.current[emp.id]);
+          delete returnTimers.current[emp.id];
+        }
+        if ((st.restingAtCafe || st.cafeSeatId) && !st.inMeeting) {
+          dispatchTrip(emp.id, st.floor || 1, st.room || 'cafe', info.floor, info.room, [info.seatX, info.seatY], 'return');
+        }
+      });
+    }
+  };
+
+  /* ── Break Time: kirim agent ke cafe secara staggered, kembali setelah 2 menit ── */
+  const triggerBreak = () => {
+    if (breakRef.current.active || meetingActive) return;
+    breakRef.current.active = true;
+    breakRef.current.endAt = Date.now() + BREAK_DURATION_MS;
+    setBreakActive(true);
+    setBreakCountdown(Math.round(BREAK_DURATION_MS / 1000));
+
+    // Countdown ticker setiap detik
+    if (breakCountdownRef.current) clearInterval(breakCountdownRef.current);
+    breakCountdownRef.current = setInterval(() => {
+      const remaining = Math.max(0, Math.round((breakRef.current.endAt - Date.now()) / 1000));
+      setBreakCountdown(remaining);
+      if (remaining <= 0) {
+        clearInterval(breakCountdownRef.current);
+        breakCountdownRef.current = null;
+      }
+    }, 1000);
+
+    // Staggered dispatch ke cafe: 1 agent per 2 detik agar tidak tumpuk
+    breakDispatchTimersRef.current.forEach((t) => clearTimeout(t));
+    breakDispatchTimersRef.current = [];
+    let idx = 0;
+    const activeEmps = employees.filter((e) => Number(e.is_active) !== 0);
+    activeEmps.forEach((emp) => {
+      const delay = idx * 2000;
+      idx++;
+      const tId = setTimeout(() => {
+        const st = walkRef.current[emp.id];
+        const info = layout[emp.id];
+        if (!st || !info || !breakRef.current.active) return;
+        if (st.inMeeting || st.restingAtCafe) return;
+
+        const freeSeat = CAFE_SEATS.find((s) => !cafeOccupantsRef.current[s.id]);
+        if (!freeSeat) return; // cafe penuh → agent istirahat di tempat
+        cafeOccupantsRef.current[freeSeat.id] = emp.id;
+
+        // Waktu kembali = sisa waktu break dari sekarang (maksimal 2 menit)
+        const timeLeft = Math.max(10000, breakRef.current.endAt - Date.now());
+
+        if (returnTimers.current[emp.id]) {
+          clearTimeout(returnTimers.current[emp.id]);
+          delete returnTimers.current[emp.id];
+        }
+
+        dispatchTrip(
+          emp.id,
+          st.floor || info.floor,
+          st.room || info.room,
+          1,
+          'cafe',
+          [freeSeat.seatX, freeSeat.seatY],
+          'cafe',
+          { cafeSeatId: freeSeat.id, activityLabel: '☕ Istirahat Cafe' }
+        );
+
+        // Kembali ke workstation saat break selesai
+        returnTimers.current[emp.id] = setTimeout(() => {
+          const cur = walkRef.current[emp.id];
+          if (cur && !meetingActive) {
+            dispatchTrip(emp.id, 1, 'cafe', info.floor, info.room, [info.seatX, info.seatY], 'return');
+          }
+        }, timeLeft);
+      }, delay);
+      breakDispatchTimersRef.current.push(tId);
+    });
+
+    // Akhiri sesi break setelah tepat 2 menit
+    if (breakEndTimerRef.current) clearTimeout(breakEndTimerRef.current);
+    breakEndTimerRef.current = setTimeout(() => {
+      breakRef.current.active = false;
+      setBreakActive(false);
+      setBreakCountdown(0);
+      breakEndTimerRef.current = null;
+    }, BREAK_DURATION_MS);
+  };
+
+  /* ── Jadwal Break Otomatis setiap 10 menit ── */
+  useEffect(() => {
+    if (!employees.length) return;
+    let periodic = null;
+    const firstTimer = setTimeout(() => {
+      triggerBreak();
+      periodic = setInterval(triggerBreak, BREAK_INTERVAL_MS);
+    }, BREAK_INTERVAL_MS);
+    return () => {
+      clearTimeout(firstTimer);
+      if (periodic) clearInterval(periodic);
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [employees.length]);
+
   /* ── Interactive Meeting Room (Floor 3) Transitions ── */
   useEffect(() => {
     if (meetingActive === prevMeetingRef.current) return;
     prevMeetingRef.current = meetingActive;
+    if (meetingActive && breakRef.current.active) {
+      endBreakEarly(false);
+    }
 
     employees.forEach((emp) => {
       const info = layout[emp.id];
@@ -941,6 +1084,15 @@ export default function IsometricOffice({
         <div className="office-toolbar-group">
           <button
             type="button"
+            className={`sm ${breakActive ? 'active-pill' : 'ghost'}`}
+            onClick={() => (breakActive ? endBreakEarly(true) : triggerBreak())}
+            disabled={meetingActive}
+            title={breakActive ? 'Klik untuk akhiri waktu istirahat lebih awal' : 'Istirahat di Cafe selama 2 menit'}
+          >
+            {breakActive ? `☕ Istirahat ${formatBreakTime(breakCountdown)}` : '☕ Istirahat 2m'}
+          </button>
+          <button
+            type="button"
             className={`sm ${meetingActive ? 'ok' : 'ghost'}`}
             onClick={() => setManualMeeting((v) => !v)}
             title="Ajak seluruh agent naik ke Conference Room Lantai 3"
@@ -1028,7 +1180,7 @@ export default function IsometricOffice({
           onClick={() => setInspector({ type: 'elevator' })}
         />
 
-        {/* ── Boss Roni Name Pill (Floor 1 Executive Office) ── */}
+        {/* ── Boss Andre Name Pill (Floor 1 Executive Office) ── */}
         {(() => {
           const [bx, by] = PAbs(2.62, 1.31, FLOOR_Z[1]);
           const py = by - 76;
@@ -1036,7 +1188,7 @@ export default function IsometricOffice({
             <g className="pill">
               <rect x={bx - 58} y={py} width={116} height={20} rx={10} fill="#18224f" stroke="#f5b94a" strokeWidth="1.8" />
               <circle cx={bx - 47} cy={py + 10} r={3.6} fill="#f5b94a" />
-              <text x={bx - 38} y={py + 13.5} fontSize="10.5" fontWeight="800" fill="#fff">Bos Roni</text>
+              <text x={bx - 38} y={py + 13.5} fontSize="10.5" fontWeight="800" fill="#fff">Bos Andre</text>
               <rect x={bx + 8} y={py + 3} width={44} height={14} rx={7} fill="#f5b94a" />
               <text x={bx + 30} y={py + 13} textAnchor="middle" fontSize="9" fontWeight="800" fill="#18224f">BOS</text>
             </g>
@@ -1153,6 +1305,11 @@ export default function IsometricOffice({
             </>
           ) : (
             <>
+              {breakActive && (
+                <div style={{ color: '#f5b94a', marginBottom: 4 }}>
+                  Waktu istirahat: <b>{formatBreakTime(breakCountdown)}</b>
+                </div>
+              )}
               <div>Kursi terisi: <b>{cafeCount}/{CAFE_SEATS.length}</b></div>
               {cafeGuests.map((g, i) => (
                 <div key={i} style={{ color: 'var(--mut, #8892c9)', cursor: 'pointer' }}

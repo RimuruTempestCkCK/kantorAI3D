@@ -72,8 +72,8 @@ export default function Floor1Executive({
     render: () => (
       <ExecutiveDeskSet
         emp={{
-          id: 'boss-roni',
-          name: 'Bos Roni',
+          id: 'boss-andre',
+          name: 'Bos Andre',
           role_title: 'Owner / CEO',
           status: 'working',
           avatar_config: { skin: '#e9b48a', hair: '#1d1d2b', shirt: '#1a2166', glass: true },

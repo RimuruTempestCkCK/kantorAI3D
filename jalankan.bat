@@ -2,7 +2,7 @@
 title Kantor AI - Server
 echo.
 echo ============================================
-echo   KANTOR AI - Studio Roni
+echo   KANTOR AI - Studio Andre
 echo   Server sedang berjalan...
 echo ============================================
 echo.

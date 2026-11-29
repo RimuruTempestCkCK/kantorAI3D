@@ -7,7 +7,7 @@ final class Auth
     {
         return [
             'id'           => 1,
-            'name'         => 'Roni (Owner)',
+            'name'         => 'Andre (Owner)',
             'email'        => 'admin@aioffice.local',
             'role'         => 'owner',
             'avatar_color' => '#f5b94a',
