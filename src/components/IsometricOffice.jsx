@@ -629,7 +629,7 @@ export default function IsometricOffice({
   /* ── Board notes ── */
   const notes = boardNotes.length
     ? boardNotes.slice(0, 6)
-    : ['AI Manager','Gemini API','MySQL Ready','Workspace','Knowledge','QA Check'];
+    : ['AI Manager','Gemini API','SQLite Ready','Workspace','Knowledge','QA Check'];
 
   /* ── Build depth-sorted render list (walls + furniture + workstations + walking agents) ── */
   const renderItems = [];

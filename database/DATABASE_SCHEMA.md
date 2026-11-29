@@ -1,7 +1,7 @@
 # Database Schema Documentation — AI Office
 
-Database: MySQL 5.7+ / 8.0+ / MariaDB 10.3+ (`utf8mb4_unicode_ci`)  
-File SQL: [schema.sql](file:///C:/Users/Maxtop/Downloads/kantor/database/schema.sql)
+Database: SQLite 3 (`PRAGMA foreign_keys = ON`)  
+File SQL: [schema_sqlite.sql](file:///database/schema_sqlite.sql)
 
 ## Daftar Tabel
 

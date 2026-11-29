@@ -80,15 +80,15 @@ final class ApprovalController
             Response::error('Permintaan ini sudah diproses sebelumnya.', 422);
         }
 
-        $pdo->prepare('UPDATE approval_requests SET status = ?, reviewed_by = ?, review_note = ?, reviewed_at = NOW() WHERE id = ?')
+        $pdo->prepare('UPDATE approval_requests SET status = ?, reviewed_by = ?, review_note = ?, reviewed_at = CURRENT_TIMESTAMP WHERE id = ?')
             ->execute([$decision, (int) $user['id'], $note, $id]);
 
         // Execute approved safe action if applicable
         if ($decision === 'Approved') {
             if ($req['action_type'] === 'delete_project' && $req['target_type'] === 'project') {
-                $pdo->prepare('UPDATE projects SET deleted_at = NOW() WHERE id = ?')->execute([(int) $req['target_id']]);
+                $pdo->prepare('UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([(int) $req['target_id']]);
             } elseif ($req['action_type'] === 'delete_workspace_file' && $req['target_type'] === 'workspace_file') {
-                $pdo->prepare('UPDATE workspace_files SET deleted_at = NOW() WHERE id = ?')->execute([(int) $req['target_id']]);
+                $pdo->prepare('UPDATE workspace_files SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([(int) $req['target_id']]);
             }
             ActivityLogger::log('approval_accepted', "Approval #{$id} ({$req['title']}) DISETUJUI.", (int) $user['id'], null, $req['project_id'] ? (int) $req['project_id'] : null);
         } else {

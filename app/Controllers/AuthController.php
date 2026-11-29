@@ -25,7 +25,7 @@ final class AuthController
         }
 
         Auth::loginUser($user);
-        $pdo->prepare('UPDATE users SET last_login_at = NOW() WHERE id = ?')->execute([(int) $user['id']]);
+        $pdo->prepare('UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([(int) $user['id']]);
         ActivityLogger::log('user_login', "User {$user['name']} login ke Kantor AI.", (int) $user['id']);
 
         unset($user['password_hash']);

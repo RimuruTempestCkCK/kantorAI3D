@@ -137,7 +137,7 @@ final class KnowledgeController
             Response::error('Dokumen tidak ditemukan.', 404);
         }
 
-        $pdo->prepare('UPDATE knowledge_documents SET deleted_at = NOW() WHERE id = ?')->execute([$id]);
+        $pdo->prepare('UPDATE knowledge_documents SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([$id]);
         ActivityLogger::log('file_deleted', "Dokumen Knowledge Base '{$doc['title']}' dihapus.", (int) $user['id']);
         Response::ok(null, 'Dokumen dihapus.');
     }

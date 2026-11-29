@@ -86,7 +86,7 @@ final class ChatController
         $user = Auth::requireAuth();
         $convId = (int) ($params['id'] ?? 0);
         $pdo = Database::connection();
-        $pdo->prepare('UPDATE conversations SET deleted_at = NOW() WHERE id = ? AND user_id = ?')->execute([$convId, (int) $user['id']]);
+        $pdo->prepare('UPDATE conversations SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?')->execute([$convId, (int) $user['id']]);
         Response::ok(null, 'Percakapan dihapus.');
     }
 
@@ -124,7 +124,7 @@ final class ChatController
             $pdo->prepare('UPDATE conversations SET title = ? WHERE id = ?')->execute([$autoTitle, $convId]);
         }
 
-        // Bounded context management (last N messages from MySQL)
+        // Bounded context management (last N messages from SQLite)
         $maxLimit = 12;
         $settingVal = $pdo->query("SELECT setting_value FROM app_settings WHERE setting_key = 'max_chat_context_messages' LIMIT 1")->fetchColumn();
         if ($settingVal !== false && is_numeric($settingVal)) {
@@ -171,7 +171,7 @@ final class ChatController
             ->execute([$convId, 'assistant', $res['text'], $res['completion_tokens']]);
         $aiMsgId = (int) $pdo->lastInsertId();
 
-        $pdo->prepare('UPDATE conversations SET updated_at = NOW() WHERE id = ?')->execute([$convId]);
+        $pdo->prepare('UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([$convId]);
 
         Response::ok([
             'user_message' => ['id' => $userMsgId, 'sender_type' => 'user', 'content' => $content],

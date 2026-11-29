@@ -125,7 +125,7 @@ final class TaskController
         $projectId = $task['project_id'] ? (int) $task['project_id'] : null;
 
         // Mark In Progress
-        $pdo->prepare("UPDATE tasks SET status = 'In Progress', started_at = NOW(), error_message = NULL WHERE id = ?")->execute([$id]);
+        $pdo->prepare("UPDATE tasks SET status = 'In Progress', started_at = CURRENT_TIMESTAMP, error_message = NULL WHERE id = ?")->execute([$id]);
         $pdo->prepare("UPDATE ai_employees SET status = 'working', current_task_label = ? WHERE id = ?")->execute([mb_substr($task['title'], 0, 200), $empId]);
         ActivityLogger::log('ai_execution_started', "{$emp['name']} mulai mengerjakan task '{$task['title']}'.", (int) $user['id'], $empId, $projectId, $id);
 
@@ -181,7 +181,7 @@ final class TaskController
         }
 
         $outputText = $res['text'];
-        $pdo->prepare("UPDATE tasks SET status = 'Completed', output_result = ?, completed_at = NOW() WHERE id = ?")->execute([$outputText, $id]);
+        $pdo->prepare("UPDATE tasks SET status = 'Completed', output_result = ?, completed_at = CURRENT_TIMESTAMP WHERE id = ?")->execute([$outputText, $id]);
         $pdo->prepare("UPDATE ai_employees SET status = 'idle', current_task_label = 'Selesai mengerjakan task', tasks_completed = tasks_completed + 1 WHERE id = ?")->execute([$empId]);
 
         $verStmt = $pdo->prepare('SELECT COALESCE(MAX(version), 0) + 1 FROM task_outputs WHERE task_id = ?');

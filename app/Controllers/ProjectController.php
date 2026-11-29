@@ -151,7 +151,7 @@ final class ProjectController
             Response::error('Proyek tidak ditemukan.', 404);
         }
 
-        $pdo->prepare('UPDATE projects SET deleted_at = NOW() WHERE id = ?')->execute([$id]);
+        $pdo->prepare('UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([$id]);
         ActivityLogger::log('project_deleted', "Proyek '{$proj['name']}' dihapus.", (int) $user['id'], null, $id);
         Response::ok(null, 'Proyek berhasil dihapus.');
     }
@@ -179,10 +179,7 @@ final class ProjectController
     private static function syncMembers(PDO $pdo, int $projectId, array $memberIds): void
     {
         $pdo->prepare('DELETE FROM project_members WHERE project_id = ?')->execute([$projectId]);
-        $sql = Database::driver() === 'sqlite'
-            ? 'INSERT OR IGNORE INTO project_members (project_id, employee_id) VALUES (?, ?)'
-            : 'INSERT IGNORE INTO project_members (project_id, employee_id) VALUES (?, ?)';
-        $ins = $pdo->prepare($sql);
+        $ins = $pdo->prepare('INSERT OR IGNORE INTO project_members (project_id, employee_id) VALUES (?, ?)');
         foreach ($memberIds as $eid) {
             $eidInt = (int) $eid;
             if ($eidInt > 0) {

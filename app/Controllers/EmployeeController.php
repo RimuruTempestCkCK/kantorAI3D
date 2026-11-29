@@ -125,7 +125,7 @@ final class EmployeeController
             Response::error('AI Manager tidak dapat dihapus.', 422);
         }
 
-        $pdo->prepare('UPDATE ai_employees SET deleted_at = NOW(), is_active = 0 WHERE id = ?')->execute([$id]);
+        $pdo->prepare('UPDATE ai_employees SET deleted_at = CURRENT_TIMESTAMP, is_active = 0 WHERE id = ?')->execute([$id]);
         ActivityLogger::log('employee_deleted', "AI Employee {$emp['name']} dinonaktifkan dari kantor.", (int) $user['id'], $id);
         Response::ok(null, 'AI Employee dihapus.');
     }

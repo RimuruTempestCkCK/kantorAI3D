@@ -130,10 +130,7 @@ final class ManagerController
         }
 
         // Attach assigned employees to project_members
-        $pmSql = Database::driver() === 'sqlite'
-            ? 'INSERT OR IGNORE INTO project_members (project_id, employee_id) VALUES (?, ?)'
-            : 'INSERT IGNORE INTO project_members (project_id, employee_id) VALUES (?, ?)';
-        $pmStmt = $pdo->prepare($pmSql);
+        $pmStmt = $pdo->prepare('INSERT OR IGNORE INTO project_members (project_id, employee_id) VALUES (?, ?)');
         foreach (array_keys($assignedMemberIds) as $eid) {
             $pmStmt->execute([$projectId, $eid]);
         }
