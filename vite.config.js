@@ -7,9 +7,12 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': {
+      // Only proxy actual REST API calls (paths like /api/dashboard, /api/employees)
+      // Use regex to avoid intercepting /api/client.js (which is a source module)
+      '^/api/(?!client\\.js)': {
         target: 'http://127.0.0.1:8000',
         changeOrigin: true,
+        rewrite: (path) => path,
       },
     },
   },

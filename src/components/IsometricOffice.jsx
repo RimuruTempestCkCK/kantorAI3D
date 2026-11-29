@@ -1,468 +1,428 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ISO,
+  FLOOR_Z,
+  ST_COLORS,
+  ELEVATOR_CONFIG,
+  WORKSTATION_SLOTS,
+  MEETING_SEATS,
+  CAFE_SEATS,
+  ROLE_ACTIVITIES,
+  PAbs,
+  getEmployeeAssignment,
+  buildSameFloorPath,
+  build3DPath,
+} from './office/officeConfig';
+import { WalkingAgent } from './office/OfficeAgents';
+import { StaircaseFlight } from './office/OfficeStairs';
+import { OfficeElevator } from './office/OfficeElevator';
+import Floor1Executive from './office/Floor1Executive';
+import Floor2Workspace from './office/Floor2Workspace';
+import Floor3Meeting from './office/Floor3Meeting';
 
-/* ── Isometric math (12×12 multi-room floorplan) ── */
-const A = 38, B = 19, OX = 490, OY = 165, N = 12, H = 140, W = 980;
-
-const ST_COLORS = {
-  working: '#3ddc97', idle: '#f5b94a', waiting: '#f5b94a',
-  resting: '#8892c9', error: '#ff6b6b',
-};
-const COL = ['#ff6b6b','#3ddc97','#4aa8ff','#f5b94a','#c58bff','#ff9ad5'];
-
-const P  = (x, y, z = 0) => [OX + (x - y) * A, OY + (x + y) * B - z];
-const pt = (arr) => arr.map(p => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
-
-/* ── Room definitions & desk slots per department ── */
-const ROOM_SLOTS = {
-  tech: [
-    [6.8, 1.5], [9.4, 1.5], [7.0, 3.8], [9.6, 3.8],
-    [6.8, 2.6], [9.4, 2.6],
-  ],
-  creative: [
-    [1.0, 7.3], [3.2, 7.3], [1.0, 9.7], [3.2, 9.7],
-    [1.0, 8.5], [3.2, 8.5],
-  ],
-  management: [
-    [6.6, 7.3], [6.6, 9.7], [8.5, 7.3], [8.5, 9.7],
-  ],
-};
-
-const ROOM_HUBS = {
-  boss:       [3.0, 3.6],
-  tech:       [8.6, 2.9],
-  creative:   [2.75, 8.7],
-  management: [8.8, 8.7],
-};
-
-/* Doorways connecting adjacent rooms */
-const DOORS = {
-  'boss|tech':           [5.5, 2.95],
-  'tech|boss':           [5.5, 2.95],
-  'boss|creative':       [2.75, 5.8],
-  'creative|boss':       [2.75, 5.8],
-  'tech|management':     [8.95, 5.8],
-  'management|tech':     [8.95, 5.8],
-  'creative|management': [5.5, 8.75],
-  'management|creative': [5.5, 8.75],
-};
-
-/* Build a wall-safe waypoint path between any two rooms */
-function buildRoomPath(fromRoom, toRoom, targetXY) {
-  if (fromRoom === toRoom) return [targetXY];
-  const directDoor = DOORS[`${fromRoom}|${toRoom}`];
-  if (directDoor) return [directDoor, targetXY];
-
-  /* Diagonal rooms: route through an adjacent room */
-  const via = (fromRoom === 'boss' || toRoom === 'boss') ? 'tech' : 'management';
-  const d1 = DOORS[`${fromRoom}|${via}`];
-  const d2 = DOORS[`${via}|${toRoom}`];
-  if (d1 && d2) return [d1, ROOM_HUBS[via], d2, targetXY];
-  return [targetXY];
-}
-
-/* Map each employee to their department room */
-function getEmployeeRoom(emp) {
-  const role = `${emp.role_title || ''} ${emp.department || ''} ${emp.slug || ''}`.toLowerCase();
-  if (emp.is_manager || /manager|lead|manajemen|coord/.test(role)) return 'management';
-  if (/engineer|program|dev|tech|qa|quality|test/.test(role)) return 'tech';
-  if (/research|riset|data/.test(role)) return 'tech';
-  if (/design|ui|ux|kreatif|creative/.test(role)) return 'creative';
-  if (/market|growth|doc|operat|content|writing/.test(role)) return 'creative';
-  return 'tech'; // fallback ke tech agar tidak menumpuk di management
-}
-
-/* Partition wall segments (split into short tiles for clean painter's sorting) */
-const PARTITION_SEGMENTS = [
-  // Vertical divider along x = 5.5 (doorways at y=2.2..3.7 and y=8.0..9.5)
-  { x: 5.44, y: 0.0, w: 0.12, d: 1.1 },
-  { x: 5.44, y: 1.1, w: 0.12, d: 1.1 },
-  { x: 5.44, y: 3.7, w: 0.12, d: 1.4 },
-  { x: 5.44, y: 5.1, w: 0.12, d: 1.4 },
-  { x: 5.44, y: 6.5, w: 0.12, d: 1.5 },
-  { x: 5.44, y: 9.5, w: 0.12, d: 1.25 },
-  { x: 5.44, y: 10.75, w: 0.12, d: 1.25 },
-  // Horizontal divider along y = 5.8 (doorways at x=2.0..3.5 and x=8.2..9.7)
-  { x: 0.0, y: 5.74, w: 1.0, d: 0.12 },
-  { x: 1.0, y: 5.74, w: 1.0, d: 0.12 },
-  { x: 3.5, y: 5.74, w: 1.5, d: 0.12 },
-  { x: 5.0, y: 5.74, w: 1.6, d: 0.12 },
-  { x: 6.6, y: 5.74, w: 1.6, d: 0.12 },
-  { x: 9.7, y: 5.74, w: 1.15, d: 0.12 },
-  { x: 10.85, y: 5.74, w: 1.15, d: 0.12 },
-];
-
-/* ─── Static isometric box ─── */
-function IsoBox({ x, y, w, d, h, c, z0 = 0 }) {
-  return (
-    <>
-      <polygon points={pt([P(x+w,y,z0),P(x+w,y+d,z0),P(x+w,y+d,h),P(x+w,y,h)])} fill={c[2]} />
-      <polygon points={pt([P(x,y+d,z0),P(x+w,y+d,z0),P(x+w,y+d,h),P(x,y+d,h)])} fill={c[1]} />
-      <polygon points={pt([P(x,y,h),P(x+w,y,h),P(x+w,y+d,h),P(x,y+d,h)])}       fill={c[0]} />
-    </>
-  );
-}
-
-/* ─── Partition wall with subtle glass top ─── */
-function PartitionWall({ x, y, w, d }) {
-  return (
-    <g>
-      <IsoBox x={x} y={y} w={w} d={d} h={34} z0={0} c={['#424d99', '#2b3473', '#1e2557']} />
-      <polygon
-        points={pt([P(x,y,52),P(x+w,y,52),P(x+w,y+d,52),P(x,y+d,52)])}
-        fill="rgba(168, 210, 255, 0.35)"
-      />
-      <polygon
-        points={pt([P(x,y+d,34),P(x+w,y+d,34),P(x+w,y+d,52),P(x,y+d,52)])}
-        fill="rgba(130, 185, 255, 0.22)"
-        stroke="rgba(190, 222, 255, 0.45)"
-        strokeWidth="0.8"
-      />
-      <polygon
-        points={pt([P(x+w,y,34),P(x+w,y+d,34),P(x+w,y+d,52),P(x+w,y,52)])}
-        fill="rgba(110, 165, 245, 0.18)"
-        stroke="rgba(190, 222, 255, 0.4)"
-        strokeWidth="0.8"
-      />
-    </g>
-  );
-}
-
-/* ─── Wrap bubble text ─── */
+/* ── Wrap speech bubble text ── */
 function wrapText(t) {
   if (!t) return [];
   if (t.length <= 28) return [t];
-  let i = t.lastIndexOf(' ', 28); if (i < 8) i = 28;
+  let i = t.lastIndexOf(' ', 28);
+  if (i < 8) i = 28;
   return [t.slice(0, i), t.slice(i).trim().slice(0, 30)];
 }
 
-/* ═══════════════════════════════════════════════════
-   Walking Figure (used when an employee walks between rooms)
-   ═══════════════════════════════════════════════════ */
-function WalkingFigure({ wx, wy, cfg = {}, status, walkPhase, moving = true, onClick }) {
-  const [sx, sy] = P(wx, wy, 0);
-  const skin  = cfg.skin  || '#f0b27a';
-  const hair  = cfg.hair  || '#222222';
-  const shirt = cfg.shirt || '#4aa8e8';
-  const sc    = ST_COLORS[status] || '#f5b94a';
+/* ── Camera Presets (viewBox [x, y, w, h]) tuned for FLOOR_Z = 0 / 335 / 670 ── */
+const CAMERA_PRESETS = {
+  all: { x: -30, y: -15, w: 1180, h: 1220 },
+  1:   { x: 40,  y: 630, w: 940,  h: 580  },
+  2:   { x: 40,  y: 295, w: 940,  h: 580  },
+  3:   { x: 40,  y: -40, w: 940,  h: 580  },
+};
 
-  const lLeg = moving ? Math.sin(walkPhase) * 7 : 0;
-  const rLeg = moving ? Math.sin(walkPhase + Math.PI) * 7 : 0;
-  const lArm = moving ? Math.sin(walkPhase + Math.PI) * 6 : -2;
-  const rArm = moving ? Math.sin(walkPhase) * 6 : 2;
-  const bob  = moving ? Math.abs(Math.sin(walkPhase)) * 1.8 : Math.sin(walkPhase * 0.35) * 0.6;
-
-  return (
-    <g className="ag" onClick={onClick}>
-      {/* shadow */}
-      <ellipse cx={sx} cy={sy} rx={9} ry={4.5} fill="rgba(10,14,44,0.22)" />
-      {/* legs */}
-      <line x1={sx-4} y1={sy-22-bob} x2={sx-5+lLeg} y2={sy-2} stroke="#2d3063" strokeWidth="7" strokeLinecap="round"/>
-      <line x1={sx+4} y1={sy-22-bob} x2={sx+5+rLeg} y2={sy-2} stroke="#2d3063" strokeWidth="7" strokeLinecap="round"/>
-      {/* body */}
-      <rect x={sx-9} y={sy-45-bob} width={18} height={24} rx={7} fill={shirt} />
-      {/* arms */}
-      <line x1={sx-9} y1={sy-40-bob} x2={sx-12+lArm} y2={sy-24-bob} stroke={skin} strokeWidth="6" strokeLinecap="round"/>
-      <line x1={sx+9} y1={sy-40-bob} x2={sx+12+rArm} y2={sy-24-bob} stroke={skin} strokeWidth="6" strokeLinecap="round"/>
-      {/* long hair behind */}
-      {cfg.long && <rect x={sx-10.5} y={sy-62-bob} width={21} height={21} rx={9} fill={hair} />}
-      {/* head */}
-      <circle cx={sx} cy={sy-55-bob} r={9.5} fill={skin} />
-      <path d={`M${sx-10} ${sy-54-bob}A10 10 0 0 1 ${sx+10} ${sy-54-bob}Z`} fill={hair} />
-      {cfg.glass ? (
-        <>
-          <circle cx={sx-3.8} cy={sy-54-bob} r={3} fill="none" stroke="#222" strokeWidth="1.3"/>
-          <circle cx={sx+3.8} cy={sy-54-bob} r={3} fill="none" stroke="#222" strokeWidth="1.3"/>
-        </>
-      ) : (
-        <>
-          <circle cx={sx-3.2} cy={sy-54-bob} r={1.2} fill="#222"/>
-          <circle cx={sx+3.2} cy={sy-54-bob} r={1.2} fill="#222"/>
-        </>
-      )}
-      <circle cx={sx+12} cy={sy-61-bob} r={3.5} fill={sc} />
-    </g>
-  );
-}
-
-/* ═══════════════════════════════════════════════════
-   Workstation: Chair + (optional Seated Person) + Desk + Monitor
-   ═══════════════════════════════════════════════════ */
-function Workstation({
-  emp, x, y, time, isSeated = true, isBoss = false, isListening = false, onSelect,
-}) {
-  const cfg   = emp?.avatar_config || {};
-  const skin  = cfg.skin  || '#f0b27a';
-  const hair  = cfg.hair  || '#222222';
-  const shirt = cfg.shirt || '#4aa8e8';
-  const sc    = isBoss ? '#f5b94a' : (ST_COLORS[emp?.status] || '#f5b94a');
-
-  const phase = ((Number(emp?.id) || 1) * 1.73 + (x + y) * 0.61);
-  const t     = time * 0.001;
-
-  const typeFreq    = isBoss ? 7.8 : 9.5;
-  /* When listening: stop typing, arms rest, head turns toward visitor side */
-  const lTap        = isListening ? 0 : Math.max(0, Math.sin(t * typeFreq + phase)) * 2.4;
-  const rTap        = isListening ? 0 : Math.max(0, Math.sin(t * typeFreq + phase + Math.PI)) * 2.4;
-  const lDrift      = isListening ? 0.06 : Math.sin(t * 2.5 + phase) * 0.025;
-  const rDrift      = isListening ? -0.04 : Math.cos(t * 2.2 + phase) * 0.025;
-  const breathe     = Math.sin(t * 2.6 + phase) * (isListening ? 1.2 : 0.8);
-  const headBob     = isListening
-    ? Math.sin(t * 1.1 + phase) * 1.4   /* slow nod while listening */
-    : Math.sin(t * 3.6 + phase) * 0.7;
-  /* Listening: head turns toward +x (the visitor side from desk). */
-  const headLook    = isListening
-    ? 0.09 + Math.sin(t * 0.8 + phase) * 0.02
-    : Math.sin(t * 1.4 + phase) * 0.02;
-  const screenPulse = 0.20 + 0.14 * Math.sin(t * 4.2 + phase);
-
-  const dw = isBoss ? 1.85 : 1.55;
-  const dd = isBoss ? 1.00 : 0.90;
-  const cx = x + dw / 2;
-  const cy = y - 0.34;
-
-  const baseCenter = P(cx, cy, 1);
-  const poleTop    = P(cx, cy, 15);
-
-  const hipL  = P(cx - 0.12, cy + 0.02, 19);
-  const hipR  = P(cx + 0.12, cy + 0.02, 19);
-  const kneeL = P(cx - 0.13, cy + 0.32, 18);
-  const kneeR = P(cx + 0.13, cy + 0.32, 18);
-  const footL = P(cx - 0.13, cy + 0.36, 2);
-  const footR = P(cx + 0.13, cy + 0.36, 2);
-
-  const pelvisCenter = P(cx, cy + 0.01, 19);
-  const chestCenter  = P(cx, cy + 0.06, 38 + breathe);
-  const shoulderL    = P(cx - 0.19, cy + 0.05, 41 + breathe);
-  const shoulderR    = P(cx + 0.19, cy + 0.05, 41 + breathe);
-  const elbowL       = P(cx - 0.21, cy + 0.22, 32 + breathe * 0.5);
-  const elbowR       = P(cx + 0.21, cy + 0.22, 32 + breathe * 0.5);
-  const handL        = P(cx - 0.13 + lDrift, y + 0.20, 28.5 + lTap);
-  const handR        = P(cx + 0.13 + rDrift, y + 0.20, 28.5 + rTap);
-  const headPos      = P(cx + headLook, cy + 0.07, 53 + breathe + headBob);
-
-  const casters = [
-    P(cx - 0.22, cy - 0.20, 1),
-    P(cx + 0.22, cy - 0.20, 1),
-    P(cx - 0.22, cy + 0.20, 1),
-    P(cx + 0.22, cy + 0.20, 1),
-  ];
-
-  const chairColors = isBoss
-    ? ['#8a4b2a', '#68361c', '#472310']
-    : ['#4c5491', '#343b70', '#232854'];
-  const deskColors = isBoss
-    ? ['#c98b4b', '#ab7138', '#8c5928']
-    : ['#ecc983', '#d8ad62', '#c39a50'];
-
-  return (
-    <g className="ag" onClick={onSelect}>
-      {/* ── 1. CHAIR ── */}
-      {casters.map((cPos, idx) => (
-        <g key={idx}>
-          <line x1={baseCenter[0]} y1={baseCenter[1] - 2} x2={cPos[0]} y2={cPos[1]}
-            stroke="#1e244d" strokeWidth="3" strokeLinecap="round" />
-          <circle cx={cPos[0]} cy={cPos[1]} r="2" fill="#0d1130" />
-        </g>
-      ))}
-      <line x1={baseCenter[0]} y1={baseCenter[1] - 2} x2={poleTop[0]} y2={poleTop[1]}
-        stroke="#2c3366" strokeWidth="4.5" strokeLinecap="round" />
-      <IsoBox x={cx - 0.25} y={cy - 0.27} w={0.50} d={0.08} h={isBoss ? 48 : 44} z0={19} c={chairColors} />
-      <IsoBox x={cx - 0.27} y={cy - 0.22} w={0.54} d={0.45} h={18} z0={14} c={chairColors} />
-      <IsoBox x={cx - 0.29} y={cy - 0.14} w={0.05} d={0.30} h={24} z0={18} c={['#3a4172', '#262c58', '#1a1f42']} />
-      <IsoBox x={cx + 0.24} y={cy - 0.14} w={0.05} d={0.30} h={24} z0={18} c={['#3a4172', '#262c58', '#1a1f42']} />
-
-      {/* ── 2. SEATED LOWER BODY ── */}
-      {isSeated && (
-        <>
-          <ellipse cx={pelvisCenter[0]} cy={pelvisCenter[1]} rx={9.5} ry={5} fill="#252957" />
-          <line x1={hipL[0]} y1={hipL[1]} x2={kneeL[0]} y2={kneeL[1]} stroke="#2d3063" strokeWidth="7.5" strokeLinecap="round" />
-          <line x1={hipR[0]} y1={hipR[1]} x2={kneeR[0]} y2={kneeR[1]} stroke="#2d3063" strokeWidth="7.5" strokeLinecap="round" />
-          <line x1={kneeL[0]} y1={kneeL[1]} x2={footL[0]} y2={footL[1]} stroke="#242754" strokeWidth="6.8" strokeLinecap="round" />
-          <line x1={kneeR[0]} y1={kneeR[1]} x2={footR[0]} y2={footR[1]} stroke="#242754" strokeWidth="6.8" strokeLinecap="round" />
-        </>
-      )}
-
-      {/* ── 3. DESK ── */}
-      <IsoBox x={x}         y={y} w={0.12} d={dd - 0.05} h={22} c={[deskColors[1], deskColors[2], '#784a1e']} />
-      <IsoBox x={x + dw - 0.12} y={y} w={0.12} d={dd - 0.05} h={22} c={[deskColors[1], deskColors[2], '#784a1e']} />
-      <IsoBox x={x}         y={y} w={dw}   d={dd}        h={27} z0={22} c={deskColors} />
-
-      {/* Screen glow on desk */}
-      <polygon
-        points={pt([
-          P(x + dw * 0.28, y + 0.22, 27.2),
-          P(x + dw * 0.72, y + 0.22, 27.2),
-          P(x + dw * 0.72, y + 0.56, 27.2),
-          P(x + dw * 0.28, y + 0.56, 27.2),
-        ])}
-        fill={`rgba(74, 168, 255, ${screenPulse.toFixed(2)})`}
-      />
-
-      {/* Keyboard & Mouse */}
-      <IsoBox x={cx - 0.28} y={y + 0.13} w={0.56} d={0.18} h={28.5} z0={27} c={['#2a315e','#1d2347','#141936']} />
-      <IsoBox x={cx + 0.34} y={y + 0.15} w={0.10} d={0.13} h={28.5} z0={27} c={['#36407a','#222954','#171c3b']} />
-
-      {/* ── 4. SEATED UPPER BODY ── */}
-      {isSeated && (
-        <>
-          <polygon
-            points={`
-              ${(pelvisCenter[0] - 8.5).toFixed(1)},${(pelvisCenter[1] - 2).toFixed(1)}
-              ${(pelvisCenter[0] + 8.5).toFixed(1)},${(pelvisCenter[1] - 2).toFixed(1)}
-              ${(chestCenter[0] + 10.5).toFixed(1)},${(chestCenter[1] - 4).toFixed(1)}
-              ${(chestCenter[0] - 10.5).toFixed(1)},${(chestCenter[1] - 4).toFixed(1)}
-            `}
-            fill={shirt}
-          />
-          <rect x={chestCenter[0] - 10.5} y={chestCenter[1] - 7} width={21} height={14} rx={6} fill={shirt} />
-
-          {/* Long hair behind */}
-          {cfg.long && <rect x={headPos[0] - 10.8} y={headPos[1] - 6} width={21.6} height={21} rx={9.5} fill={hair} />}
-          {/* Head */}
-          <circle cx={headPos[0]} cy={headPos[1]} r={9.8} fill={skin} />
-          <path d={`M${headPos[0] - 10.2} ${headPos[1] + 1}A10.2 10.2 0 0 1 ${headPos[0] + 10.2} ${headPos[1] + 1}Z`} fill={hair} />
-
-          {cfg.glass ? (
-            <>
-              <circle cx={headPos[0] - 3.8} cy={headPos[1] + 1.5} r={3.1} fill="none" stroke="#222" strokeWidth="1.3" />
-              <circle cx={headPos[0] + 3.8} cy={headPos[1] + 1.5} r={3.1} fill="none" stroke="#222" strokeWidth="1.3" />
-            </>
-          ) : (
-            <>
-              <circle cx={headPos[0] - 3.2} cy={headPos[1] + 1.5} r={1.2} fill="#222" />
-              <circle cx={headPos[0] + 3.2} cy={headPos[1] + 1.5} r={1.2} fill="#222" />
-            </>
-          )}
-
-          {/* Typing Arms & Hands — or resting on desk while listening */}
-          {isListening ? (
-            /* Arms resting on desk, slightly apart — listening pose */
-            <>
-              <polyline
-                points={`${shoulderL[0].toFixed(1)},${shoulderL[1].toFixed(1)} ${elbowL[0].toFixed(1)},${elbowL[1].toFixed(1)} ${(handL[0] - 6).toFixed(1)},${(handL[1] + 2).toFixed(1)}`}
-                fill="none" stroke={shirt} strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round"
-              />
-              <polyline
-                points={`${shoulderR[0].toFixed(1)},${shoulderR[1].toFixed(1)} ${elbowR[0].toFixed(1)},${elbowR[1].toFixed(1)} ${(handR[0] + 6).toFixed(1)},${(handR[1] + 2).toFixed(1)}`}
-                fill="none" stroke={shirt} strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round"
-              />
-              <circle cx={handL[0] - 6} cy={handL[1] + 2} r="2.9" fill={skin} />
-              <circle cx={handR[0] + 6} cy={handR[1] + 2} r="2.9" fill={skin} />
-            </>
-          ) : (
-            <>
-              <polyline
-                points={`${shoulderL[0].toFixed(1)},${shoulderL[1].toFixed(1)} ${elbowL[0].toFixed(1)},${elbowL[1].toFixed(1)} ${handL[0].toFixed(1)},${handL[1].toFixed(1)}`}
-                fill="none" stroke={shirt} strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round"
-              />
-              <polyline
-                points={`${shoulderR[0].toFixed(1)},${shoulderR[1].toFixed(1)} ${elbowR[0].toFixed(1)},${elbowR[1].toFixed(1)} ${handR[0].toFixed(1)},${handR[1].toFixed(1)}`}
-                fill="none" stroke={shirt} strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round"
-              />
-              <circle cx={handL[0]} cy={handL[1]} r="2.9" fill={skin} />
-              <circle cx={handR[0]} cy={handR[1]} r="2.9" fill={skin} />
-            </>
-          )}
-
-          {/* Status dot */}
-          <circle cx={headPos[0] + 12} cy={headPos[1] - 5} r={3.3} fill={sc} />
-        </>
-      )}
-
-      {/* ── 5. MONITOR ── */}
-      <IsoBox x={cx - 0.06} y={y + 0.56} w={0.12} d={0.09} h={32} z0={27} c={['#2a3059','#191e42','#111533']} />
-      <IsoBox x={cx - (isBoss ? 0.42 : 0.34)} y={y + 0.56} w={isBoss ? 0.84 : 0.68} d={0.07} h={53} z0={32} c={['#3a4172','#1d2350','#141a40']} />
-      <circle
-        cx={P(cx + (isBoss ? 0.35 : 0.27), y + 0.63, 35)[0]}
-        cy={P(cx + (isBoss ? 0.35 : 0.27), y + 0.63, 35)[1]}
-        r="1.8"
-        fill="#3ddc97"
-        opacity={(0.45 + 0.55 * Math.abs(Math.sin(t * 3 + phase))).toFixed(2)}
-      />
-    </g>
-  );
-}
-
-/* ═══════════════════════════════════════════════════
-   Main component
-   ═══════════════════════════════════════════════════ */
 export default function IsometricOffice({
-  employees, selectedId, onSelect, bubbles, boardNotes = [], isDiscussing = false, agentMoves = {},
+  employees = [],
+  selectedId,
+  onSelect,
+  bubbles = {},
+  boardNotes = [],
+  isDiscussing = false,
+  agentMoves = {},
 }) {
-  /* ── Clock ── */
+  /* ── Wall Clock ── */
   const now = new Date();
-  const mm  = now.getMinutes() * 6;
-  const hh  = (now.getHours() % 12) * 30 + now.getMinutes() / 2;
-  const hand = (angle, len) => ({
-    x2: 260 + len * Math.sin((angle * Math.PI) / 180),
-    y2: -84 - len * Math.cos((angle * Math.PI) / 180),
-  });
-  const hPos = hand(hh, 8), mPos = hand(mm, 11);
+  const mm = now.getMinutes() * 6;
+  const hh = (now.getHours() % 12) * 30 + now.getMinutes() / 2;
+  const clockHands = {
+    hx: 6.5 * Math.sin((hh * Math.PI) / 180),
+    hy: -6.5 * Math.cos((hh * Math.PI) / 180),
+    mx: 9.0 * Math.sin((mm * Math.PI) / 180),
+    my: -9.0 * Math.cos((mm * Math.PI) / 180),
+  };
 
-  /* ── Assign each employee to their department room & desk slot ── */
+  /* ── Camera State (Pan, Rotate, Pinch/Wheel Zoom & Floor Focus) ── */
+  const [focusFloor, setFocusFloor] = useState('all');
+  const [viewBox, setViewBox] = useState(CAMERA_PRESETS.all);
+  const [camRotate, setCamRotate] = useState(0);
+  const [camMode, setCamMode] = useState('pan'); // 'pan' | 'rotate'
+  const [isDragging, setIsDragging] = useState(false);
+  const [manualMeeting, setManualMeeting] = useState(false);
+  const svgRef = useRef(null);
+  const pointersRef = useRef(new Map());
+  const gestureRef = useRef(null);
+
+  const meetingActive = Boolean(isDiscussing || manualMeeting);
+
+  function selectFloorFocus(key) {
+    setFocusFloor(key);
+    setViewBox(CAMERA_PRESETS[key] || CAMERA_PRESETS.all);
+    if (key === 'all') setCamRotate(0);
+  }
+
+  function zoomAt(factor, clientX = null, clientY = null) {
+    const svg = svgRef.current;
+    const rect = svg ? svg.getBoundingClientRect() : null;
+    setViewBox((vb) => {
+      const nw = Math.min(Math.max(vb.w * factor, 340), ISO.W * 1.45);
+      const nh = nw * (ISO.H / ISO.W);
+      if (rect && rect.width > 0 && rect.height > 0 && clientX !== null && clientY !== null) {
+        const rx = Math.min(Math.max((clientX - rect.left) / rect.width, 0), 1);
+        const ry = Math.min(Math.max((clientY - rect.top) / rect.height, 0), 1);
+        const anchorX = vb.x + rx * vb.w;
+        const anchorY = vb.y + ry * vb.h;
+        return { x: anchorX - rx * nw, y: anchorY - ry * nh, w: nw, h: nh };
+      }
+      const cx = vb.x + vb.w / 2;
+      const cy = vb.y + vb.h / 2;
+      return { x: cx - nw / 2, y: cy - nh / 2, w: nw, h: nh };
+    });
+  }
+
+  function zoomBy(factor) {
+    zoomAt(factor);
+  }
+
+  /* Mouse wheel zoom (non-passive so page does not scroll while zooming building) */
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const onWheel = (e) => {
+      e.preventDefault();
+      const factor = e.deltaY > 0 ? 1.12 : 0.89;
+      zoomAt(factor, e.clientX, e.clientY);
+    };
+    svg.addEventListener('wheel', onWheel, { passive: false });
+    return () => svg.removeEventListener('wheel', onWheel);
+  }, []);
+
+  function handlePointerDown(e) {
+    if (e.button !== 0 && e.button !== 2) return;
+    if (e.target.closest('.ag') || e.target.closest('.pill')) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    const pts = Array.from(pointersRef.current.values());
+    if (pts.length === 1) {
+      const rotateGesture = e.button === 2 || e.shiftKey || camMode === 'rotate';
+      gestureRef.current = {
+        type: rotateGesture ? 'rotate' : 'pan',
+        startX: e.clientX,
+        startY: e.clientY,
+        origVB: viewBox,
+        origRot: camRotate,
+      };
+      setIsDragging(true);
+    } else if (pts.length === 2) {
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      gestureRef.current = {
+        type: 'pinch',
+        startDist: Math.max(dist, 10),
+        startMidX: midX,
+        startMidY: midY,
+        origVB: viewBox,
+      };
+      setIsDragging(true);
+    }
+  }
+
+  function handlePointerMove(e) {
+    if (!pointersRef.current.has(e.pointerId)) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const g = gestureRef.current;
+    if (!g) return;
+
+    const svg = e.currentTarget;
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+
+    const pts = Array.from(pointersRef.current.values());
+    if (g.type === 'pinch' && pts.length >= 2) {
+      const dist = Math.max(Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y), 10);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      const scale = g.startDist / dist;
+      const nw = Math.min(Math.max(g.origVB.w * scale, 340), ISO.W * 1.45);
+      const nh = nw * (ISO.H / ISO.W);
+      const rx = Math.min(Math.max((g.startMidX - rect.left) / rect.width, 0), 1);
+      const ry = Math.min(Math.max((g.startMidY - rect.top) / rect.height, 0), 1);
+      const anchorX = g.origVB.x + rx * g.origVB.w;
+      const anchorY = g.origVB.y + ry * g.origVB.h;
+      const panDx = ((midX - g.startMidX) / rect.width) * nw;
+      const panDy = ((midY - g.startMidY) / rect.height) * nh;
+      setViewBox({ x: anchorX - rx * nw - panDx, y: anchorY - ry * nh - panDy, w: nw, h: nh });
+    } else if (g.type === 'rotate') {
+      const dx = e.clientX - g.startX;
+      setCamRotate(Math.min(Math.max(g.origRot + dx * 0.18, -30), 30));
+    } else if (g.type === 'pan') {
+      const dx = ((e.clientX - g.startX) / rect.width) * g.origVB.w;
+      const dy = ((e.clientY - g.startY) / rect.height) * g.origVB.h;
+      setViewBox({ ...g.origVB, x: g.origVB.x - dx, y: g.origVB.y - dy });
+    }
+  }
+
+  function handlePointerUp(e) {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size === 0) {
+      gestureRef.current = null;
+      setIsDragging(false);
+    } else if (pointersRef.current.size === 1) {
+      const [rem] = Array.from(pointersRef.current.values());
+      gestureRef.current = {
+        type: camMode === 'rotate' ? 'rotate' : 'pan',
+        startX: rem.x,
+        startY: rem.y,
+        origVB: viewBox,
+        origRot: camRotate,
+      };
+    }
+  }
+
+  const [inspector, setInspector] = useState(null); // { type: 'elevator' | 'cafe' }
+
+  /* ── Assign each employee to their Floor, Room & unique Workstation (no overlap) ── */
   const layout = useMemo(() => {
-    const counters = { tech: 0, creative: 0, management: 0 };
+    const usedIds = new Set();
     const map = {};
-    employees.forEach(emp => {
-      const room = getEmployeeRoom(emp);
-      const slots = ROOM_SLOTS[room] || ROOM_SLOTS.management;
-      const idx = counters[room] % slots.length;
-      counters[room]++;
-      const [dx, dy] = slots[idx];
+    const allRoomsOnFloor2 = ['tech', 'creative', 'research', 'qa'];
+
+    employees.forEach((emp, empIdx) => {
+      const { floor, room } = getEmployeeAssignment(emp);
+      const primarySlots = WORKSTATION_SLOTS[room] || WORKSTATION_SLOTS.tech;
+      let chosen = primarySlots.find((s) => !usedIds.has(s.id));
+
+      // Overflow fallback to any free slot on the same floor before offsetting
+      if (!chosen && floor === 2) {
+        for (const altRoom of allRoomsOnFloor2) {
+          const alt = (WORKSTATION_SLOTS[altRoom] || []).find((s) => !usedIds.has(s.id));
+          if (alt) { chosen = alt; break; }
+        }
+      }
+
+      if (chosen) {
+        usedIds.add(chosen.id);
+      } else {
+        // Synthetic non-overlapping fallback if all desks are occupied
+        const base = primarySlots[empIdx % primarySlots.length];
+        const tier = Math.floor(empIdx / primarySlots.length);
+        chosen = {
+          ...base,
+          id: `${base.id}-ext-${empIdx}`,
+          x: Math.min(10.2, base.x + tier * 0.4),
+          y: Math.min(8.6, base.y + tier * 0.9),
+          seat: { x: Math.min(10.9, base.seat.x + tier * 0.4), y: Math.min(8.3, base.seat.y + tier * 0.9) },
+        };
+      }
+
+      const meetingSeatIdx = empIdx % MEETING_SEATS.length;
+      const mSeat = MEETING_SEATS[meetingSeatIdx];
       map[emp.id] = {
-        room,
-        deskX: dx,
-        deskY: dy,
-        seatX: dx + 0.775,
-        seatY: dy - 0.34,
+        floor: chosen.floor,
+        room: chosen.room,
+        variant: chosen.variant,
+        slot: chosen,
+        deskX: chosen.x,
+        deskY: chosen.y,
+        seatX: chosen.seat.x,
+        seatY: chosen.seat.y,
+        absZ: FLOOR_Z[chosen.floor],
+        meetingSeat: mSeat,
+        meetingSeatIdx,
       };
     });
     return map;
   }, [employees]);
 
-  /* ── Live state: animTime + per-employee walk/listen state ── */
-  const [animTime, setAnimTime]     = useState(0);
+  /* ── Live Animation, 3D Movement & 4-Capacity Elevator State ── */
+  const [animTime, setAnimTime] = useState(0);
   const [walkStates, setWalkStates] = useState({});
-  /*
-   * walkRef[id] = {
-   *   x, y          – current world position
-   *   walking       – true while out of chair (walking OR standing beside colleague)
-   *   moving        – true while actively locomoting (legs swing)
-   *   returning     – true on the way back home
-   *   waypoints     – [{x,y}, …] remaining path
-   *   targetRoom    – room they are heading to / currently in
-   *   isHost        – they are the seated listener this round
-   * }
-   */
-  const walkRef       = useRef({});
-  const hostIdsRef    = useRef(new Set());
+  const [elevSnap, setElevSnap] = useState({
+    cabZ: FLOOR_Z[1],
+    currentFloor: 1,
+    targetFloor: null,
+    doorOpen: 0,
+    state: 'idle',
+    passengers: [],
+    queueCount: 0,
+  });
+  const walkRef = useRef({});
+  const elevRef = useRef({
+    cabZ: FLOOR_Z[1],
+    currentFloor: 1,
+    targetFloor: null,
+    state: 'idle',
+    doorOpen: 0,
+    passengers: [],
+    queue: [],
+    timer: 0,
+  });
   const lastMoveTsRef = useRef({});
-  const returnTimers  = useRef({});
-  const rafRef        = useRef(null);
+  const returnTimers = useRef({});
+  const cafeOccupantsRef = useRef({}); // seatId -> empId
+  const prevMeetingRef = useRef(false);
+  const rafRef = useRef(null);
 
-  /* ── Initialize walkRef entries whenever layout changes ── */
+  /* Initialize walkRef for new employees */
   useEffect(() => {
-    employees.forEach(emp => {
+    employees.forEach((emp) => {
       const info = layout[emp.id];
       if (!info || walkRef.current[emp.id]) return;
       walkRef.current[emp.id] = {
-        x: info.seatX, y: info.seatY,
-        walking: false, moving: false, returning: false,
-        waypoints: [], targetRoom: info.room, isHost: false,
+        x: info.seatX,
+        y: info.seatY,
+        absZ: info.absZ,
+        floor: info.floor,
+        room: info.room,
+        walking: false,
+        moving: false,
+        visiting: false,
+        returning: false,
+        inMeeting: false,
+        inElevator: false,
+        elevPhase: null,
+        elevTrip: null,
+        restingAtCafe: false,
+        cafeSeatId: null,
+        activityLabel: null,
+        targetFloor: info.floor,
+        targetRoom: info.room,
+        waypoints: [],
+        isHost: false,
       };
     });
   }, [employees, layout]);
 
-  /* ── Autonomous movement: each agent moves only when it decides to (visit / roam / stay) ── */
+  /* Helper: route agent between floors using Elevator (capacity 4) or Stairs */
+  const dispatchTrip = (empId, fromFloor, fromRoom, toFloor, toRoom, targetXY, mode, extra = {}) => {
+    const st = walkRef.current[empId];
+    if (!st) return;
+
+    // Clear any prior elevator reservation for this agent
+    const elev = elevRef.current;
+    elev.queue = elev.queue.filter((q) => q.empId !== empId);
+
+    st.inElevator = false;
+    st.elevPhase = null;
+    st.elevTrip = null;
+    st.visiting = false;
+    st.restingAtCafe = false;
+    if (st.cafeSeatId && cafeOccupantsRef.current[st.cafeSeatId] === empId) {
+      delete cafeOccupantsRef.current[st.cafeSeatId];
+    }
+    st.cafeSeatId = extra.cafeSeatId || null;
+    st.activityLabel = extra.activityLabel || null;
+    st.inMeeting = mode === 'meeting';
+    st.returning = mode === 'return';
+    st.targetFloor = toFloor;
+    st.targetRoom = toRoom;
+    st.isHost = false;
+
+    if (fromFloor === toFloor) {
+      st.walking = true;
+      st.moving = true;
+      st.waypoints = buildSameFloorPath(fromFloor, fromRoom, toRoom, targetXY);
+      return;
+    }
+
+    const floorDist = Math.abs(toFloor - fromFloor);
+    const totalElevLoad = elev.queue.length + elev.passengers.length;
+    // Use elevator for 2-floor trips or staggered 1-floor trips when queue isn't overloaded
+    const preferElevator = (floorDist >= 2 || mode === 'cafe' || empId % 2 === 0) && totalElevLoad < 6;
+
+    if (preferElevator) {
+      const qSlot = ELEVATOR_CONFIG.queueSlots[elev.queue.length % ELEVATOR_CONFIG.queueSlots.length];
+      st.walking = true;
+      st.moving = true;
+      st.elevPhase = 'to_queue';
+      st.elevTrip = { fromFloor, toFloor, toRoom, targetXY, mode };
+      st.waypoints = buildSameFloorPath(fromFloor, fromRoom, 'elevator', [qSlot.x, qSlot.y]);
+    } else {
+      st.walking = true;
+      st.moving = true;
+      st.waypoints = build3DPath(fromFloor, fromRoom, toFloor, toRoom, targetXY);
+    }
+  };
+
+  /* ── Interactive Meeting Room (Floor 3) Transitions ── */
   useEffect(() => {
+    if (meetingActive === prevMeetingRef.current) return;
+    prevMeetingRef.current = meetingActive;
+
+    employees.forEach((emp) => {
+      const info = layout[emp.id];
+      const st = walkRef.current[emp.id];
+      if (!info || !st) return;
+      if (Number(emp.is_active) === 0) return;
+
+      if (returnTimers.current[emp.id]) {
+        clearTimeout(returnTimers.current[emp.id]);
+        delete returnTimers.current[emp.id];
+      }
+
+      if (meetingActive) {
+        const mSeat = info.meetingSeat;
+        dispatchTrip(
+          emp.id,
+          st.floor || info.floor,
+          st.room || info.room,
+          3,
+          'conference',
+          [mSeat.seatX, mSeat.seatY],
+          'meeting',
+          { activityLabel: 'Menuju Ruang Rapat Lt. 3' }
+        );
+      } else {
+        dispatchTrip(
+          emp.id,
+          st.floor || 3,
+          st.room || 'conference',
+          info.floor,
+          info.room,
+          [info.seatX, info.seatY],
+          'return',
+          { activityLabel: null }
+        );
+      }
+    });
+  }, [meetingActive, employees, layout]);
+
+  /* ── Autonomous Movement (visit / roam / stay) ── */
+  useEffect(() => {
+    if (meetingActive) return;
+
     const sendHome = (empId) => {
-      const st   = walkRef.current[empId];
+      const st = walkRef.current[empId];
       const info = layout[empId];
       if (!st || !info) return;
-      if (st.walking && !st.returning) {
-        st.returning = true;
-        st.moving    = true;
-        st.waypoints = buildRoomPath(st.targetRoom || info.room, info.room, [info.seatX, info.seatY]);
+      if ((st.walking || st.restingAtCafe || st.inElevator) && !st.returning) {
+        dispatchTrip(
+          empId,
+          st.floor || info.floor,
+          st.room || info.room,
+          info.floor,
+          info.room,
+          [info.seatX, info.seatY],
+          'return',
+          { activityLabel: null }
+        );
       }
     };
 
@@ -471,7 +431,7 @@ export default function IsometricOffice({
       if (!move || !move.ts || lastMoveTsRef.current[empId] === move.ts) return;
       lastMoveTsRef.current[empId] = move.ts;
 
-      const vSt   = walkRef.current[empId];
+      const vSt = walkRef.current[empId];
       const vInfo = layout[empId];
       if (!vSt || !vInfo) return;
 
@@ -482,98 +442,367 @@ export default function IsometricOffice({
 
       if (move.action === 'visit' && move.targetId && layout[move.targetId]) {
         const hInfo = layout[move.targetId];
-        const hSt   = walkRef.current[move.targetId];
+        const hSt = walkRef.current[move.targetId];
         if (hSt) hSt.isHost = true;
-        hostIdsRef.current.add(move.targetId);
 
-        const standXY = [hInfo.deskX > 6 ? hInfo.deskX - 0.6 : hInfo.deskX + 1.9, hInfo.deskY + 0.4];
-        vSt.walking    = true;
-        vSt.moving     = true;
-        vSt.returning  = false;
-        vSt.targetRoom = hInfo.room;
-        vSt.waypoints  = buildRoomPath(vInfo.room, hInfo.room, standXY);
-        vSt.isHost     = false;
+        const standXY = [hInfo.deskX > 6 ? hInfo.deskX - 0.55 : hInfo.deskX + 1.75, hInfo.deskY + 0.35];
+        dispatchTrip(
+          empId,
+          vSt.floor || vInfo.floor,
+          vSt.room || vInfo.room,
+          hInfo.floor,
+          hInfo.room,
+          standXY,
+          'visit',
+          { activityLabel: 'Berdiskusi dengan rekan' }
+        );
 
         returnTimers.current[empId] = setTimeout(() => {
           if (hSt) hSt.isHost = false;
-          hostIdsRef.current.delete(move.targetId);
           sendHome(empId);
         }, 9000);
       } else if (move.action === 'roam') {
-        const roamXY = [vInfo.deskX + 1.4, vInfo.deskY + 1.2];
-        vSt.walking    = true;
-        vSt.moving     = true;
-        vSt.returning  = false;
-        vSt.targetRoom = vInfo.room;
-        vSt.waypoints  = [roamXY];
-        vSt.isHost     = false;
-
+        const roamXY = [Math.min(11.2, vInfo.deskX + 1.2), Math.min(9.2, vInfo.deskY + 1.1)];
+        dispatchTrip(empId, vInfo.floor, vInfo.room, vInfo.floor, vInfo.room, roamXY, 'roam', { activityLabel: 'Keliling ruangan' });
         returnTimers.current[empId] = setTimeout(() => sendHome(empId), 6500);
       } else if (move.action === 'stay') {
         sendHome(empId);
       }
     });
-  }, [agentMoves, layout]);
+  }, [agentMoves, layout, meetingActive]);
 
-  /* ── Single RAF loop: advances walk positions, drives animTime ── */
+  /* ── Staggered Corporate Ecosystem & Cafe Break Scheduler ── */
   useEffect(() => {
-    const SPEED = 0.045;
+    if (meetingActive || !employees.length) return;
+    let tickIdx = 0;
+
+    const timer = setInterval(() => {
+      const candidates = employees.filter((e) => {
+        if (Number(e.is_active) === 0) return false;
+        const st = walkRef.current[e.id];
+        return st && !st.walking && !st.inElevator && !st.inMeeting && !st.restingAtCafe && !st.isHost;
+      });
+      if (!candidates.length) return;
+
+      const emp = candidates[tickIdx % candidates.length];
+      tickIdx++;
+      const info = layout[emp.id];
+      const st = walkRef.current[emp.id];
+      if (!info || !st) return;
+
+      const occupiedCafeCount = Object.keys(cafeOccupantsRef.current).length;
+      const shouldTakeCoffeeBreak = (emp.status === 'resting' || tickIdx % 3 === 0) && occupiedCafeCount < 2;
+
+      if (shouldTakeCoffeeBreak) {
+        const freeSeat = CAFE_SEATS.find((s) => !cafeOccupantsRef.current[s.id]);
+        if (freeSeat) {
+          cafeOccupantsRef.current[freeSeat.id] = emp.id;
+          dispatchTrip(
+            emp.id,
+            st.floor || info.floor,
+            st.room || info.room,
+            1,
+            'cafe',
+            [freeSeat.seatX, freeSeat.seatY],
+            'cafe',
+            { cafeSeatId: freeSeat.id, activityLabel: 'Istirahat di Cafe' }
+          );
+          returnTimers.current[emp.id] = setTimeout(() => {
+            const cur = walkRef.current[emp.id];
+            if (cur && !meetingActive) {
+              dispatchTrip(emp.id, 1, 'cafe', info.floor, info.room, [info.seatX, info.seatY], 'return');
+            }
+          }, 12500);
+          return;
+        }
+      }
+
+      // Otherwise perform a contextual role-based activity
+      const rolePois = ROLE_ACTIVITIES[info.room] || ROLE_ACTIVITIES.tech;
+      const poi = rolePois[tickIdx % rolePois.length];
+      if (!poi) return;
+
+      dispatchTrip(
+        emp.id,
+        st.floor || info.floor,
+        st.room || info.room,
+        poi.floor,
+        poi.room,
+        [poi.x, poi.y],
+        'visit',
+        { activityLabel: poi.label }
+      );
+
+      returnTimers.current[emp.id] = setTimeout(() => {
+        const cur = walkRef.current[emp.id];
+        if (cur && !meetingActive) {
+          dispatchTrip(emp.id, poi.floor, poi.room, info.floor, info.room, [info.seatX, info.seatY], 'return');
+        }
+      }, 8500);
+    }, 7000);
+
+    return () => clearInterval(timer);
+  }, [employees, layout, meetingActive]);
+
+  /* ── Single RAF Loop: 3D Walk, Staircase & 4-Capacity Elevator State Machine ── */
+  useEffect(() => {
+    const SPEED_XY = 0.068;
+    const CAB_SPEED = 0.24; // px per ms (~1.4s per floor)
     let lastUpdate = 0;
 
-    const tick = nowTs => {
+    const tick = (nowTs) => {
       if (nowTs - lastUpdate >= 33) {
+        const dt = lastUpdate ? Math.min(nowTs - lastUpdate, 66) : 33;
         lastUpdate = nowTs;
         setAnimTime(nowTs);
 
-        const snap = {};
-        let anyWalking = false;
+        // 1. Update Elevator State Machine
+        const elev = elevRef.current;
+        const { shaftX, shaftY, lobbyX, lobbyY, cabSlots, capacity } = ELEVATOR_CONFIG;
 
-        employees.forEach(emp => {
+        if (elev.state === 'idle') {
+          if (elev.passengers.length > 0) {
+            elev.targetFloor = elev.passengers[0].toFloor;
+            elev.state = elev.targetFloor === elev.currentFloor ? 'doors_opening' : 'moving';
+          } else if (elev.queue.length > 0) {
+            const sameFloorReq = elev.queue.find((q) => q.fromFloor === elev.currentFloor);
+            if (sameFloorReq) {
+              elev.state = 'doors_opening';
+            } else {
+              elev.targetFloor = elev.queue[0].fromFloor;
+              elev.state = 'moving';
+            }
+          }
+        } else if (elev.state === 'moving') {
+          const targetZ = FLOOR_Z[elev.targetFloor] ?? FLOOR_Z[1];
+          const dz = targetZ - elev.cabZ;
+          const step = CAB_SPEED * dt;
+          if (Math.abs(dz) <= step) {
+            elev.cabZ = targetZ;
+            elev.currentFloor = elev.targetFloor;
+            elev.targetFloor = null;
+            elev.state = 'doors_opening';
+          } else {
+            elev.cabZ += Math.sign(dz) * step;
+            if (elev.cabZ >= FLOOR_Z[3] - 40) elev.currentFloor = 3;
+            else if (elev.cabZ >= FLOOR_Z[2] - 40) elev.currentFloor = 2;
+            else elev.currentFloor = 1;
+          }
+          // Sync passenger absZ with moving cab
+          elev.passengers.forEach((p) => {
+            const pSt = walkRef.current[p.empId];
+            if (pSt) pSt.absZ = elev.cabZ;
+          });
+        } else if (elev.state === 'doors_opening') {
+          elev.doorOpen = Math.min(1, elev.doorOpen + dt * 0.0045);
+          if (elev.doorOpen >= 1) {
+            elev.state = 'boarding';
+            elev.timer = 650;
+
+            // Exit passengers whose destination is currentFloor
+            const remaining = [];
+            elev.passengers.forEach((p) => {
+              if (p.toFloor === elev.currentFloor) {
+                const pSt = walkRef.current[p.empId];
+                if (pSt) {
+                  pSt.inElevator = false;
+                  pSt.elevPhase = null;
+                  pSt.elevTrip = null;
+                  pSt.absZ = FLOOR_Z[elev.currentFloor];
+                  pSt.floor = elev.currentFloor;
+                  pSt.room = p.toRoom;
+                  pSt.walking = true;
+                  pSt.moving = true;
+                  pSt.waypoints = [
+                    { x: lobbyX, y: lobbyY, absZ: FLOOR_Z[elev.currentFloor] },
+                    ...buildSameFloorPath(elev.currentFloor, 'elevator', p.toRoom, p.targetXY),
+                  ];
+                }
+              } else {
+                remaining.push(p);
+              }
+            });
+            elev.passengers = remaining;
+          }
+        } else if (elev.state === 'boarding') {
+          // Board queued agents on currentFloor up to capacity = 4
+          if (elev.passengers.length < capacity) {
+            const usedSlots = new Set(elev.passengers.map((p) => p.slotIdx));
+            const nextQueue = [];
+            elev.queue.forEach((q) => {
+              if (q.fromFloor === elev.currentFloor && elev.passengers.length < capacity) {
+                const freeSlotIdx = [0, 1, 2, 3].find((idx) => !usedSlots.has(idx));
+                if (freeSlotIdx !== undefined) {
+                  usedSlots.add(freeSlotIdx);
+                  const slot = cabSlots[freeSlotIdx];
+                  elev.passengers.push({
+                    empId: q.empId,
+                    slotIdx: freeSlotIdx,
+                    toFloor: q.toFloor,
+                    toRoom: q.toRoom,
+                    targetXY: q.targetXY,
+                  });
+                  const qSt = walkRef.current[q.empId];
+                  if (qSt) {
+                    qSt.walking = false;
+                    qSt.moving = true;
+                    qSt.inElevator = true;
+                    qSt.elevPhase = 'riding';
+                    qSt.absZ = elev.cabZ;
+                  }
+                  return;
+                }
+              }
+              nextQueue.push(q);
+            });
+            elev.queue = nextQueue;
+          }
+
+          // Smoothly walk boarding passengers into their cab slot (no teleport)
+          elev.passengers.forEach((p) => {
+            const pSt = walkRef.current[p.empId];
+            const slot = cabSlots[p.slotIdx];
+            if (!pSt || !slot) return;
+            const tx = shaftX + slot.dx;
+            const ty = shaftY + slot.dy;
+            const dx = tx - pSt.x;
+            const dy = ty - pSt.y;
+            const dist = Math.hypot(dx, dy);
+            if (dist <= SPEED_XY + 0.02) {
+              pSt.x = tx;
+              pSt.y = ty;
+              pSt.moving = false;
+            } else {
+              pSt.x += (dx / dist) * SPEED_XY;
+              pSt.y += (dy / dist) * SPEED_XY;
+              pSt.moving = true;
+            }
+            pSt.absZ = elev.cabZ;
+          });
+
+          elev.timer -= dt;
+          if (elev.timer <= 0) {
+            elev.passengers.forEach((p) => {
+              const pSt = walkRef.current[p.empId];
+              const slot = cabSlots[p.slotIdx];
+              if (pSt && slot) {
+                pSt.x = shaftX + slot.dx;
+                pSt.y = shaftY + slot.dy;
+                pSt.moving = false;
+              }
+            });
+            elev.state = 'doors_closing';
+          }
+        } else if (elev.state === 'doors_closing') {
+          elev.doorOpen = Math.max(0, elev.doorOpen - dt * 0.0045);
+          if (elev.doorOpen <= 0) {
+            elev.state = 'idle';
+          }
+        }
+
+        // 2. Update All Agents
+        const snap = {};
+        employees.forEach((emp) => {
           const info = layout[emp.id];
-          const st   = walkRef.current[emp.id];
+          const st = walkRef.current[emp.id];
           if (!info || !st) return;
 
           if (st.walking) {
-            anyWalking = true;
             const wp = st.waypoints[0];
-
             if (!wp) {
-              if (st.returning) {
-                /* Snapped back to chair */
-                st.x        = info.seatX;
-                st.y        = info.seatY;
-                st.walking  = false;
-                st.moving   = false;
-                st.returning = false;
-              } else {
-                /* Arrived beside colleague — stand still and talk/listen */
+              if (st.elevPhase === 'to_queue' && st.elevTrip) {
+                st.walking = false;
                 st.moving = false;
+                st.elevPhase = 'waiting_queue';
+                if (!elev.queue.some((q) => q.empId === emp.id)) {
+                  elev.queue.push({ empId: emp.id, ...st.elevTrip });
+                }
+              } else if (st.returning) {
+                st.x = info.seatX;
+                st.y = info.seatY;
+                st.absZ = info.absZ;
+                st.floor = info.floor;
+                st.room = info.room;
+                st.walking = false;
+                st.moving = false;
+                st.returning = false;
+                st.restingAtCafe = false;
+                st.activityLabel = null;
+              } else if (st.inMeeting) {
+                st.walking = false;
+                st.moving = false;
+                st.floor = 3;
+                st.room = 'conference';
+                st.absZ = FLOOR_Z[3];
+                st.activityLabel = null;
+              } else if (st.cafeSeatId) {
+                st.walking = false;
+                st.moving = false;
+                st.restingAtCafe = true;
+                st.floor = 1;
+                st.room = 'cafe';
+                st.absZ = FLOOR_Z[1];
+              } else {
+                st.walking = false;
+                st.moving = false;
+                st.visiting = true;
+                st.floor = st.targetFloor || st.floor;
+                st.room = st.targetRoom || st.room;
               }
             } else {
-              st.moving   = true;
-              const dx   = wp[0] - st.x;
-              const dy   = wp[1] - st.y;
-              const dist = Math.hypot(dx, dy);
-              if (dist <= SPEED + 0.01) {
-                st.x = wp[0]; st.y = wp[1];
+              st.moving = true;
+              const dx = wp.x - st.x;
+              const dy = wp.y - st.y;
+              const dz = wp.absZ - st.absZ;
+              const distXY = Math.hypot(dx, dy);
+              const stepXY = SPEED_XY * (dt / 33);
+              const stepZ = Math.abs(dz) > 0.5 ? (stepXY / Math.max(distXY, 0.05)) * dz : dz;
+              if (Math.abs(dx - dy) > 0.02) {
+                st.facingDir = (dx - dy) >= 0 ? 1 : -1;
+              }
+
+              if (distXY <= stepXY + 0.02) {
+                st.x = wp.x;
+                st.y = wp.y;
+                st.absZ = wp.absZ;
                 st.waypoints.shift();
               } else {
-                st.x += (dx / dist) * SPEED;
-                st.y += (dy / dist) * SPEED;
+                st.x += (dx / distXY) * stepXY;
+                st.y += (dy / distXY) * stepXY;
+                st.absZ += stepZ;
               }
             }
           }
 
           snap[emp.id] = {
-            x: st.x, y: st.y,
+            x: st.x,
+            y: st.y,
+            absZ: st.absZ,
             walking: st.walking,
-            moving:  st.moving,
-            isHost:  st.isHost,
-            phase:   nowTs * 0.012,
+            moving: st.moving,
+            facingDir: st.facingDir || 1,
+            visiting: st.visiting,
+            inMeeting: st.inMeeting,
+            inElevator: st.inElevator,
+            elevPhase: st.elevPhase,
+            restingAtCafe: st.restingAtCafe,
+            cafeSeatId: st.cafeSeatId,
+            activityLabel: st.activityLabel,
+            isHost: st.isHost,
+            phase: nowTs * 0.013,
           };
         });
 
-        if (anyWalking || Object.keys(snap).length) setWalkStates(snap);
+        setElevSnap({
+          cabZ: elev.cabZ,
+          currentFloor: elev.currentFloor,
+          targetFloor: elev.targetFloor,
+          doorOpen: elev.doorOpen,
+          state: elev.state,
+          passengers: elev.passengers.map((p) => ({ ...p })),
+          queueCount: elev.queue.length,
+        });
+        if (Object.keys(snap).length) setWalkStates(snap);
       }
       rafRef.current = requestAnimationFrame(tick);
     };
@@ -582,293 +811,312 @@ export default function IsometricOffice({
     return () => cancelAnimationFrame(rafRef.current);
   }, [employees, layout]);
 
-  /* ── Board notes ── */
-  const notes = boardNotes.length
-    ? boardNotes.slice(0, 6)
-    : ['AI Manager','Gemini API','SQLite Ready','Workspace','Knowledge','QA Check'];
+  /* ── Partition Employees & Walking Agents by Floor / Staircase Flight ── */
+  const floor1Emps = employees.filter((e) => layout[e.id]?.floor === 1);
+  const floor2Emps = employees.filter((e) => layout[e.id]?.floor === 2);
 
-  /* ── Build depth-sorted render list (walls + furniture + workstations + walking agents) ── */
-  const renderItems = [];
+  const walkingByFloor = { 1: [], 2: [], 3: [] };
+  const walkingOnFlight12 = [];
+  const walkingOnFlight23 = [];
+  const seatedAtConference = {};
 
-  // 1. Partition walls
-  PARTITION_SEGMENTS.forEach((seg, idx) => {
-    renderItems.push({
-      key: `wall-${idx}`,
-      depth: seg.x + seg.w / 2 + seg.y + seg.d / 2,
-      render: () => <PartitionWall x={seg.x} y={seg.y} w={seg.w} d={seg.d} />,
-    });
-  });
-
-  // 2. Boss Roni Workstation (always seated in Ruang Bos)
-  renderItems.push({
-    key: 'boss-roni',
-    depth: 1.6 + 0.9 + 1.8 + 0.5,
-    render: () => (
-      <Workstation
-        emp={{
-          id: 'boss-roni',
-          name: 'Bos Roni',
-          role_title: 'Owner / CEO',
-          status: 'working',
-          avatar_config: { skin: '#e9b48a', hair: '#1d1d2b', shirt: '#1a2166', glass: true },
-        }}
-        x={1.6}
-        y={1.8}
-        time={animTime}
-        isSeated={true}
-        isBoss={true}
-        onSelect={() => {}}
-      />
-    ),
-  });
-
-  // Boss room visitor sofa
-  renderItems.push({
-    key: 'boss-sofa',
-    depth: 1.2 + 4.3,
-    render: () => (
-      <g>
-        <IsoBox x={0.7} y={3.8} w={1.3} d={0.6} h={14} z0={0} c={['#4c5491', '#343b70', '#232854']} />
-        <IsoBox x={0.7} y={4.28} w={1.3} d={0.14} h={28} z0={14} c={['#5963a8', '#3e4785', '#2a3061']} />
-      </g>
-    ),
-  });
-
-  // 3. Meeting table in Ruang Manajemen & Diskusi
-  renderItems.push({
-    key: 'meeting-table',
-    depth: 9.2 + 8.6,
-    render: () => (
-      <g>
-        <IsoBox x={9.05} y={8.45} w={0.3} d={0.3} h={20} z0={0} c={['#2a3059', '#191e42', '#111533']} />
-        <IsoBox x={8.5} y={7.9} w={1.4} d={1.4} h={25} z0={20} c={['#d8ad62', '#c39a50', '#a67e3b']} />
-      </g>
-    ),
-  });
-
-  // 4. Server Rack & Plant
-  renderItems.push({
-    key: 'server-rack',
-    depth: 10.8 + 10.6,
-    render: () => {
-      const serverLight = P(10.85, 11.1, 32);
-      const serverText  = P(10.85, 11.1, 52);
-      return (
-        <g>
-          <IsoBox x={10.4} y={10.4} w={0.9} d={0.9} h={20} c={['#ecc983','#d8ad62','#c39a50']}/>
-          <IsoBox x={10.6} y={10.6} w={0.5} d={0.5} h={40} c={['#2a2f55','#151a3a','#0d1130']} z0={20}/>
-          <circle className="blink" cx={serverLight[0]} cy={serverLight[1]} r="2.6" fill="#3ddc97"/>
-          <text x={serverText[0]} y={serverText[1]} textAnchor="middle" fontSize="9.5" fontWeight="700" fill="#2447e0">
-            Gemini API
-          </text>
-        </g>
-      );
-    },
-  });
-
-  // 5. Employee Workstations + Walking Employees
-  employees.forEach(emp => {
-    const info = layout[emp.id];
-    if (!info) return;
+  // Build cafe guests from walkStates
+  const cafeGuestsBySeat = {};
+  employees.forEach((emp) => {
     const ws = walkStates[emp.id];
-    const isWalking   = Boolean(ws?.walking);
-    const isListening = Boolean(ws?.isHost);
+    if (ws?.restingAtCafe && ws?.cafeSeatId) {
+      cafeGuestsBySeat[ws.cafeSeatId] = { emp, seatId: ws.cafeSeatId };
+    }
+  });
+  const cafeGuests = Object.values(cafeGuestsBySeat);
 
-    renderItems.push({
-      key: `ws-${emp.id}`,
-      depth: info.deskX + 0.77 + info.deskY + 0.45,
-      render: () => (
-        <Workstation
-          emp={emp}
-          x={info.deskX}
-          y={info.deskY}
-          time={animTime}
-          isSeated={!isWalking}
-          isBoss={false}
-          isListening={isListening}
-          onSelect={() => onSelect(emp.id)}
+  // Passengers inside elevator cab
+  const elevPassengerNodes = elevSnap.passengers.map((p) => {
+    const emp = employees.find((e) => e.id === p.empId);
+    if (!emp) return null;
+    const ws = walkStates[emp.id];
+    const slot = ELEVATOR_CONFIG.cabSlots?.[p.slotIdx] || { dx: 0, dy: 0 };
+    return (
+      <WalkingAgent
+        key={`elev-pass-${emp.id}`}
+        wx={ws?.x ?? (ELEVATOR_CONFIG.shaftX + slot.dx)}
+        wy={ws?.y ?? (ELEVATOR_CONFIG.shaftY + slot.dy)}
+        absZ={elevSnap.cabZ}
+        cfg={emp.avatar_config || {}}
+        status={emp.status}
+        walkPhase={ws?.phase || 0}
+        moving={Boolean(ws?.moving)}
+        onClick={() => onSelect(emp.id)}
+      />
+    );
+  }).filter(Boolean);
+
+  employees.forEach((emp) => {
+    const info = layout[emp.id];
+    const ws = walkStates[emp.id];
+    if (!info || !ws) return;
+
+    if (ws.inMeeting && !ws.walking && !ws.moving && ws.absZ >= FLOOR_Z[3] - 5) {
+      seatedAtConference[info.meetingSeatIdx] = emp;
+      return;
+    }
+    if (ws.restingAtCafe || ws.inElevator) return;
+
+    if (ws.walking || ws.moving || ws.visiting || ws.elevPhase === 'waiting_queue') {
+      const node = (
+        <WalkingAgent
+          key={`walk-${emp.id}`}
+          wx={ws.x}
+          wy={ws.y}
+          absZ={ws.absZ}
+          cfg={emp.avatar_config || {}}
+          status={emp.status}
+          walkPhase={ws.phase}
+          moving={ws.moving}
+          facingDir={ws.facingDir || 1}
+          onClick={() => onSelect(emp.id)}
         />
-      ),
-    });
+      );
 
-    if (isWalking && ws) {
-      renderItems.push({
-        key: `walk-${emp.id}`,
-        depth: ws.x + ws.y,
-        render: () => (
-          <WalkingFigure
-            wx={ws.x}
-            wy={ws.y}
-            cfg={emp.avatar_config || {}}
-            status={emp.status}
-            walkPhase={ws.phase}
-            moving={ws.moving}
-            onClick={() => onSelect(emp.id)}
-          />
-        ),
-      });
+      if (ws.absZ > FLOOR_Z[1] + 8 && ws.absZ < FLOOR_Z[2] - 8) {
+        walkingOnFlight12.push(node);
+      } else if (ws.absZ > FLOOR_Z[2] + 8 && ws.absZ < FLOOR_Z[3] - 8) {
+        walkingOnFlight23.push(node);
+      } else {
+        const f = ws.absZ >= FLOOR_Z[3] - 8 ? 3 : ws.absZ >= FLOOR_Z[2] - 8 ? 2 : 1;
+        walkingByFloor[f].push({
+          key: `walk-${emp.id}`,
+          depth: ws.x + ws.y,
+          render: () => node,
+        });
+      }
     }
   });
 
-  renderItems.sort((a, b) => a.depth - b.depth);
+  const notes = boardNotes.length
+    ? boardNotes.slice(0, 6)
+    : ['AI Architecture', 'UI/UX Sprint', 'QA Check'];
 
-  const bossLabelPos     = P(2.2, 5.3, 2);
-  const techLabelPos     = P(10.5, 5.2, 2);
-  const creativeLabelPos = P(1.8, 11.4, 2);
-  const mgmtLabelPos     = P(8.4, 11.4, 2);
-  const plantPos         = P(11.3, 4.9, 28);
+  const totalActive = employees.filter((e) => Number(e.is_active) !== 0).length;
+  const workingCount = employees.filter((e) => {
+    const ws = walkStates[e.id];
+    return ws && !ws.walking && !ws.visiting && !ws.inMeeting && !ws.restingAtCafe && !ws.inElevator && ws.elevPhase !== 'waiting_queue';
+  }).length;
+  const walkingCount = employees.filter((e) => walkStates[e.id]?.walking || walkStates[e.id]?.elevPhase === 'waiting_queue').length;
+  const meetingCount = Object.keys(seatedAtConference).length;
+  const cafeCount = cafeGuests.length;
+  const elevCount = elevSnap.passengers.length;
 
   return (
-    <div className="stage">
-      <svg viewBox={`0 0 ${W} 680`} role="img" aria-label="Kantor AI Studio Roni">
-        {/* ── Base & Outer Walls ── */}
-        <polygon points={pt([P(0,N,0),P(N,N,0),P(N,N,-14),P(0,N,-14)])} fill="#9aa3d6" />
-        <polygon points={pt([P(N,0,0),P(N,N,0),P(N,N,-14),P(N,0,-14)])} fill="#7d87c4" />
-        <polygon points={pt([P(0,0,0),P(0,N,0),P(0,N,H),P(0,0,H)])} fill="#16206b" />
-        <polygon points={pt([P(0,0,0),P(N,0,0),P(N,0,H),P(0,0,H)])} fill="#2447e0" />
-        <polygon points={pt([P(0,0),P(N,0),P(N,N),P(0,N)])} fill="#dfe3f6" />
-
-        {/* ── Room Floor Zones ── */}
-        {/* Ruang Bos */}
-        <polygon points={pt([P(0,0),P(5.5,0),P(5.5,5.8),P(0,5.8)])} fill="rgba(245, 185, 74, 0.14)" />
-        {/* Ruang Tech & QA */}
-        <polygon points={pt([P(5.5,0),P(N,0),P(N,5.8),P(5.5,5.8)])} fill="rgba(74, 168, 255, 0.10)" />
-        {/* Ruang Kreatif & Marketing */}
-        <polygon points={pt([P(0,5.8),P(5.5,5.8),P(5.5,N),P(0,N)])} fill="rgba(197, 139, 255, 0.10)" />
-        {/* Ruang Manajemen & Diskusi */}
-        <polygon points={pt([P(5.5,5.8),P(N,5.8),P(N,N),P(5.5,N)])} fill="rgba(61, 220, 151, 0.10)" />
-
-        {/* Floor Grid */}
-        {Array.from({length:N-1},(_,i)=>i+1).map(i=>(
-          <React.Fragment key={i}>
-            <polyline points={pt([P(i,0),P(i,N)])} stroke="#c9cfeb" strokeWidth="0.8" fill="none"/>
-            <polyline points={pt([P(0,i),P(N,i)])} stroke="#c9cfeb" strokeWidth="0.8" fill="none"/>
-          </React.Fragment>
-        ))}
-
-        {/* Room Floor Labels */}
-        {[
-          [bossLabelPos,     'RUANG BOS (RONI)', '#8c5928'],
-          [techLabelPos,     'RUANG TECH & QA',  '#1d4fa3'],
-          [creativeLabelPos, 'RUANG KREATIF & MARKETING', '#5d2f9e'],
-          [mgmtLabelPos,     'RUANG MANAJEMEN & DISKUSI', '#15734b'],
-        ].map(([pos, label, color], idx) => (
-          <text key={idx} x={pos[0]} y={pos[1]} textAnchor="middle" fontSize="9.5" fontWeight="800" fill={color} opacity="0.85">
-            {label}
-          </text>
-        ))}
-
-        {/* Right Outer Wall: Windows + Clock + Sign */}
-        <g transform={`matrix(1,.5,0,1,${OX},${OY})`}>
-          {[70, 310].map(wx=>(
-            <g key={wx}>
-              <rect x={wx} y="-118" width="90" height="76" fill="#d6ebff" stroke="#fff" strokeWidth="4"/>
-              <line x1={wx+45} y1="-118" x2={wx+45} y2="-42" stroke="#fff" strokeWidth="3"/>
-              <line x1={wx}    y1="-80"  x2={wx+90} y2="-80" stroke="#fff" strokeWidth="3"/>
-            </g>
+    <div className="stage" style={{ position: 'relative' }}>
+      {/* ── Office Camera & Interaction Toolbar ── */}
+      <div className="office-toolbar">
+        <div className="office-toolbar-group">
+          {[
+            ['all', '🏢 Semua'],
+            ['3',   '📊 Lt.3'],
+            ['2',   '💻 Lt.2'],
+            ['1',   '👔 Lt.1'],
+          ].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`ghost sm ${focusFloor === key ? 'active-pill' : ''}`}
+              onClick={() => selectFloorFocus(key)}
+            >
+              {label}
+            </button>
           ))}
-          <circle cx="260" cy="-84" r="15" fill="#fff" stroke="#cfd6ff" strokeWidth="2.5"/>
-          <line x1="260" y1="-84" x2={hPos.x2} y2={hPos.y2} stroke="#222" strokeWidth="2" strokeLinecap="round"/>
-          <line x1="260" y1="-84" x2={mPos.x2} y2={mPos.y2} stroke="#222" strokeWidth="1.8" strokeLinecap="round"/>
-          <rect x="410" y="-102" width="60" height="56" rx="6" fill="#f5b94a"/>
-          <text x="440" y="-77"  textAnchor="middle" fontSize="10" fontWeight="800" fill="#1a2166">STUDIO</text>
-          <text x="440" y="-60"  textAnchor="middle" fontSize="13" fontWeight="800" fill="#1a2166">RONI</text>
-        </g>
+        </div>
 
-        {/* Left Outer Wall: Bookshelf + Board */}
-        <g transform={`matrix(1,-.5,0,1,${OX - N * A},${OY + N * B})`}>
-          <rect x="20" y="-116" width="84"  height="116" fill="#7a4b2a"/>
-          <rect x="25" y="-111" width="74"  height="106" fill="#4a2c18"/>
-          {Array.from({length:4},(_,r)=>Array.from({length:6},(_,c)=>(
-            <rect key={`${r}-${c}`} x={30+c*11.5} y={-104+r*25+(c%3)*2}
-              width="9" height={20-(c%3)*2} fill={COL[(r+c*2)%6]} />
-          )))}
-          <rect x="145" y="-128" width="220" height="96" rx="7" fill="#f4f5fb"/>
-          <text x="255" y="-110" textAnchor="middle" fontSize="11" fontWeight="800" fill="#1a2166">PROYEK &amp; IDE</text>
-          {notes.map((t,i)=>{
-            const c=i%3,r=Math.floor(i/3);
-            return (
-              <g key={i}>
-                <rect x={158+c*64} y={-100+r*36} width="58" height="30" rx="4" fill={COL[i%6]}/>
-                <text x={187+c*64} y={-81+r*36} textAnchor="middle" fontSize="7.5" fontWeight="700" fill="#1a1f4d">
-                  {String(t).slice(0,11)}
-                </text>
-              </g>
-            );
-          })}
-        </g>
+        <div className="office-toolbar-group" style={{ fontSize: 11, color: 'var(--mut)', gap: 10 }}>
+          <span title="Total karyawan aktif">👥 {totalActive}</span>
+          <span style={{ color: '#3ddc97' }} title="Sedang bekerja">💼 {workingCount}</span>
+          {walkingCount > 0 && <span style={{ color: '#f5b94a' }} title="Berjalan">🚶 {walkingCount}</span>}
+          {meetingCount > 0 && <span style={{ color: '#4aa8ff' }} title="Rapat">📋 {meetingCount}</span>}
+          {cafeCount > 0 && <span style={{ color: '#b8734d' }} title="Di Cafe">☕ {cafeCount}</span>}
+          {elevCount > 0 && <span style={{ color: '#8892c9' }} title="Di Lift">🛗 {elevCount}</span>}
+        </div>
 
-        {/* Corner Plant */}
-        <IsoBox x={11.1} y={4.7} w={0.4} d={0.4} h={15} c={['#d9936a','#c4825a','#a96c48']}/>
-        <circle cx={plantPos[0]}    cy={plantPos[1]}   r="13" fill="#2fae6b"/>
-        <circle cx={plantPos[0]-10} cy={plantPos[1]+5} r="9"  fill="#27a05f"/>
-        <circle cx={plantPos[0]+10} cy={plantPos[1]+3} r="9"  fill="#3cc47c"/>
+        <div className="office-toolbar-group">
+          <button
+            type="button"
+            className={`sm ${meetingActive ? 'ok' : 'ghost'}`}
+            onClick={() => setManualMeeting((v) => !v)}
+            title="Ajak seluruh agent naik ke Conference Room Lantai 3"
+          >
+            {meetingActive ? '● Rapat Aktif' : '👥 Rapat Lt.3'}
+          </button>
+          <button
+            type="button"
+            className={`sm ${camMode === 'rotate' ? 'active-pill' : 'ghost'}`}
+            onClick={() => setCamMode((m) => (m === 'pan' ? 'rotate' : 'pan'))}
+            title="Mode Putar Kamera (atau Shift+Drag / Klik Kanan)"
+          >
+            {camRotate !== 0 ? `🔄 ${Math.round(camRotate)}°` : '🔄 Putar'}
+          </button>
+          <button type="button" className="ghost sm" onClick={() => zoomBy(0.84)} title="Perbesar">+</button>
+          <button type="button" className="ghost sm" onClick={() => zoomBy(1.18)} title="Perkecil">−</button>
+          <button type="button" className="ghost sm" onClick={() => selectFloorFocus('all')} title="Reset Kamera">⟲</button>
+        </div>
+      </div>
 
-        {/* ── Depth-Sorted Scene (Partition Walls + Workstations + Walking Agents) ── */}
-        {renderItems.map(item => (
-          <React.Fragment key={item.key}>{item.render()}</React.Fragment>
-        ))}
+      {/* ── 3-Story Isometric SVG Viewport ── */}
+      <svg
+        ref={svgRef}
+        viewBox={`${viewBox.x.toFixed(1)} ${viewBox.y.toFixed(1)} ${viewBox.w.toFixed(1)} ${viewBox.h.toFixed(1)}`}
+        role="img"
+        aria-label="Kantor AI 3D Isometrik 3 Lantai"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onContextMenu={(e) => e.preventDefault()}
+        style={{ cursor: isDragging ? 'grabbing' : camMode === 'rotate' ? 'ew-resize' : 'grab', touchAction: 'none' }}
+      >
+        <g transform={`rotate(${camRotate.toFixed(2)}, 560, 560)`}>
+        {/* Floor 1: Executive, Management, Reception, Cafe */}
+        <Floor1Executive
+          time={animTime}
+          clockHands={clockHands}
+          floorEmployees={floor1Emps}
+          layout={layout}
+          walkStates={walkStates}
+          meetingActive={meetingActive}
+          cafeGuests={cafeGuests}
+          onSelect={onSelect}
+          onClickCafe={() => setInspector({ type: 'cafe' })}
+          walkingAgentsOnFloor={walkingByFloor[1]}
+        />
 
-        {/* ── Boss Name Pill ── */}
+        {/* Staircase 1 -> 2 */}
+        <StaircaseFlight fromFloor={1} toFloor={2} walkingAgentsOnFlight={walkingOnFlight12} />
+
+        {/* Floor 2: Tech, Creative, Research, QA */}
+        <Floor2Workspace
+          time={animTime}
+          floorEmployees={floor2Emps}
+          layout={layout}
+          walkStates={walkStates}
+          meetingActive={meetingActive}
+          onSelect={onSelect}
+          walkingAgentsOnFloor={walkingByFloor[2]}
+        />
+
+        {/* Staircase 2 -> 3 */}
+        <StaircaseFlight fromFloor={2} toFloor={3} walkingAgentsOnFlight={walkingOnFlight23} />
+
+        {/* Floor 3: Main Conference Room, Collaboration, Presentation */}
+        <Floor3Meeting
+          time={animTime}
+          boardNotes={notes}
+          seatedAttendees={seatedAtConference}
+          onSelect={onSelect}
+          walkingAgentsOnFloor={walkingByFloor[3]}
+        />
+
+        {/* Elevator (rendered after all 3 floors so cab & passengers are never occluded) */}
+        <OfficeElevator
+          cabZ={elevSnap.cabZ}
+          currentFloor={elevSnap.currentFloor}
+          targetFloor={elevSnap.targetFloor}
+          doorOpen={elevSnap.doorOpen}
+          elevatorState={elevSnap.state}
+          passengerCount={elevSnap.passengers.length}
+          queueCount={elevSnap.queueCount}
+          passengersInside={elevPassengerNodes}
+          onClick={() => setInspector({ type: 'elevator' })}
+        />
+
+        {/* ── Boss Roni Name Pill (Floor 1 Executive Office) ── */}
         {(() => {
-          const [bx, by] = P(2.52, 1.46, 0);
-          const py = by - 92;
+          const [bx, by] = PAbs(2.62, 1.31, FLOOR_Z[1]);
+          const py = by - 76;
           return (
             <g className="pill">
-              <rect x={bx - 64} y={py} width={128} height={22} rx={11} fill="#1a1f4d" stroke="#f5b94a" strokeWidth="2" />
-              <circle cx={bx - 52} cy={py + 11} r={4} fill="#f5b94a" />
-              <text x={bx - 42} y={py + 15} fontSize="11.5" fontWeight="800" fill="#fff">Bos Roni</text>
-              <rect x={bx + 8} y={py + 3.5} width={50} height={15} rx={7.5} fill="#f5b94a" />
-              <text x={bx + 33} y={py + 14.5} textAnchor="middle" fontSize="10" fontWeight="800" fill="#1a1f4d">BOS</text>
+              <rect x={bx - 58} y={py} width={116} height={20} rx={10} fill="#18224f" stroke="#f5b94a" strokeWidth="1.8" />
+              <circle cx={bx - 47} cy={py + 10} r={3.6} fill="#f5b94a" />
+              <text x={bx - 38} y={py + 13.5} fontSize="10.5" fontWeight="800" fill="#fff">Bos Roni</text>
+              <rect x={bx + 8} y={py + 3} width={44} height={14} rx={7} fill="#f5b94a" />
+              <text x={bx + 30} y={py + 13} textAnchor="middle" fontSize="9" fontWeight="800" fill="#18224f">BOS</text>
             </g>
           );
         })()}
 
-        {/* ── Employee Name Pills & Speech Bubbles (top layer) ── */}
-        {employees.map(a => {
+        {/* ── Employee Name Pills & Speech Bubbles (Top Overlay) ── */}
+        {employees.map((a) => {
           const id = a.id;
           const info = layout[id];
           if (!info) return null;
           const ws = walkStates[id];
           const wx = ws ? ws.x : info.seatX;
           const wy = ws ? ws.y : info.seatY;
-          const [sx, sy] = P(wx, wy, 0);
+          const wz = ws ? ws.absZ : info.absZ;
+          const [sx, sy] = PAbs(wx, wy, wz);
 
-          const nw  = a.name.length * 6.8;
-          const rw  = a.role_title.length * 5.8 + 12;
-          const w   = nw + rw + 32;
-          const x0  = sx - w / 2;
-          const py  = sy - (ws?.walking ? 84 : 92);
-          const sc  = ST_COLORS[a.status] || '#f5b94a';
+          const isSeatedInMeeting = Boolean(ws?.inMeeting && !ws?.walking && !ws?.moving && ws.absZ >= FLOOR_Z[3] - 5);
+          const meetingOffsets = [
+            [-26, -18], // 0: back-left
+            [0,   -34], // 1: back-center
+            [30,  -18], // 2: back-right
+            [44,   -2], // 3: right
+            [28,    8], // 4: front-right
+            [0,    18], // 5: front-center
+            [-28,   8], // 6: front-left
+            [-44,  -2], // 7: left
+          ];
+          const [mdx, mdy] = isSeatedInMeeting ? (meetingOffsets[info.meetingSeatIdx] || [0, 0]) : [0, 0];
 
-          const bubText = bubbles[id];
-          const lines   = wrapText(bubText);
-          const bw      = lines.length ? Math.max(...lines.map(l=>l.length))*6.5+20 : 0;
-          const bh      = lines.length ? lines.length*15+10 : 0;
-          const bx      = Math.min(Math.max(sx-bw/2,6), W-bw-6);
-          const by      = py - bh - 8;
+          const nw = a.name.length * 6.2;
+          const rw = a.role_title.length * 5.2 + 10;
+          const w = nw + rw + 28;
+          const x0 = sx + mdx - w / 2;
+          const py = sy - (ws?.walking ? 72 : 76) + mdy;
+          const sc = ST_COLORS[a.status] || '#f5b94a';
+
+          const bubText = ws?.activityLabel || bubbles[id];
+          const lines = wrapText(bubText);
+          const bw = lines.length ? Math.max(...lines.map((l) => l.length)) * 6.0 + 18 : 0;
+          const bh = lines.length ? lines.length * 14 + 9 : 0;
+          // Clamp bubble within ISO world space (1240 wide) rather than moving viewBox
+          const bx = Math.min(Math.max(sx + mdx - bw / 2, 10), 1200 - bw);
+          const by = py - bh - 7;
 
           return (
             <g key={`ui-${id}`} className="ag" onClick={() => onSelect(id)}>
               <g className="pill">
-                <rect x={x0} y={py} width={w} height={22} rx={11} fill="#0e1445"
-                  stroke={selectedId===id?'#f5b94a':'#3a4aa8'}
-                  strokeWidth={selectedId===id?2.5:1.5}/>
-                <circle cx={x0+11} cy={py+11} r={4} fill={sc}/>
-                <text x={x0+20} y={py+15} fontSize="11.5" fontWeight="700" fill="#fff">{a.name}</text>
-                <rect x={x0+20+nw+4} y={py+3.5} width={rw} height={15} rx={7.5} fill="#f5b94a"/>
-                <text x={x0+20+nw+4+rw/2} y={py+14.5} textAnchor="middle" fontSize="10" fontWeight="700" fill="#1a1f4d">
+                <rect
+                  x={x0}
+                  y={py}
+                  width={w}
+                  height={19}
+                  rx={9.5}
+                  fill="#0e1445"
+                  stroke={selectedId === id ? '#f5b94a' : '#3a4aa8'}
+                  strokeWidth={selectedId === id ? 2.2 : 1.3}
+                />
+                <circle cx={x0 + 10} cy={py + 9.5} r={3.5} fill={sc} />
+                <text x={x0 + 18} y={py + 13} fontSize="10.5" fontWeight="700" fill="#fff">{a.name}</text>
+                <rect x={x0 + 18 + nw + 4} y={py + 2.5} width={rw} height={14} rx={7} fill="#f5b94a" />
+                <text x={x0 + 18 + nw + 4 + rw / 2} y={py + 12.5} textAnchor="middle" fontSize="9" fontWeight="700" fill="#1a1f4d">
                   {a.role_title}
                 </text>
               </g>
 
               {lines.length > 0 && (
                 <g>
-                  <rect x={bx} y={by} width={bw} height={bh} rx={10} fill="#fff"/>
-                  <path d={`M${sx-5} ${by+bh-1}l5 8 5-8z`} fill="#fff"/>
+                  <rect x={bx} y={by} width={bw} height={bh} rx={9} fill="#fff" />
+                  <path d={`M${sx - 5} ${by + bh - 1}l5 7 5-7z`} fill="#fff" />
                   {lines.map((l, idx) => (
-                    <text key={idx} x={bx+bw/2} y={by+16+idx*15}
-                      textAnchor="middle" fontSize="11.5" fontWeight="600" fill="#1a1f4d">
+                    <text
+                      key={idx}
+                      x={bx + bw / 2}
+                      y={by + 15 + idx * 14}
+                      textAnchor="middle"
+                      fontSize="10.5"
+                      fontWeight="600"
+                      fill="#1a1f4d"
+                    >
                       {l}
                     </text>
                   ))}
@@ -877,7 +1125,43 @@ export default function IsometricOffice({
             </g>
           );
         })}
+        </g>
       </svg>
+
+      {/* ── Inspector Popover ── */}
+      {inspector && (
+        <div style={{
+          position: 'absolute', top: 54, right: 12,
+          background: 'var(--panel, #0e1445)',
+          border: '1px solid var(--line, #3a4aa8)',
+          borderRadius: 12, padding: '10px 14px',
+          fontSize: 12, minWidth: 180, zIndex: 10,
+          boxShadow: '0 4px 20px rgba(0,0,0,0.5)',
+        }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+            <b style={{ color: 'var(--acc, #f5b94a)' }}>
+              {inspector.type === 'elevator' ? '🛗 Status Lift' : '☕ Office Cafe'}
+            </b>
+            <button className="ghost sm" style={{ padding: '1px 7px' }} onClick={() => setInspector(null)}>✕</button>
+          </div>
+          {inspector.type === 'elevator' ? (
+            <>
+              <div>Lantai: <b>Lt. {elevSnap.currentFloor}</b>{elevSnap.state === 'moving' ? ` → Lt.${elevSnap.targetFloor}` : ''}</div>
+              <div>Status: <b style={{ color: elevSnap.state === 'idle' ? '#3ddc97' : '#f5b94a' }}>{elevSnap.state}</b></div>
+              <div>Penumpang: <b>{elevSnap.passengers.length}/{ELEVATOR_CONFIG.capacity}</b></div>
+              {elevSnap.queueCount > 0 && <div>Antrian: <b>{elevSnap.queueCount}</b></div>}
+            </>
+          ) : (
+            <>
+              <div>Kursi terisi: <b>{cafeCount}/{CAFE_SEATS.length}</b></div>
+              {cafeGuests.map((g, i) => (
+                <div key={i} style={{ color: 'var(--mut, #8892c9)', cursor: 'pointer' }}
+                  onClick={() => onSelect(g.emp.id)}>• {g.emp.name}</div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
