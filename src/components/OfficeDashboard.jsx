@@ -96,7 +96,7 @@ function MsgCard({ msg }) {
   );
 }
 
-export default function OfficeDashboard({ employees, onRefresh, onOpenChat, notify }) {
+export default function OfficeDashboard({ employees, onRefresh, notify }) {
   const [selectedId, setSelectedId] = useState(employees[0]?.id || null);
   const [instruction, setInstruction] = useState('');
   const [replyText, setReplyText]     = useState('');
@@ -413,9 +413,8 @@ export default function OfficeDashboard({ employees, onRefresh, onOpenChat, noti
             <><h3>Detail Agent</h3><p className="hint">Klik agent di peta atau daftar tim.</p></>
           ) : (
             <>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <div style={{ marginBottom: 8 }}>
                 <h3 style={{ margin: 0 }}>{selected.name}</h3>
-                <button className="sm" onClick={() => onOpenChat(selected.id)}>Chat →</button>
               </div>
               <input value={selected.role_title} onChange={(e) => handleUpdateEmployee('role_title', e.target.value)} aria-label="Peran" />
               <div className="row">
