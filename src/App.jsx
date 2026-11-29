@@ -1,8 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch } from './api/client';
 import OfficeDashboard from './components/OfficeDashboard';
+import WorkspaceApprovalsView from './components/WorkspaceApprovalsView';
+
+const NAV_ITEMS = [
+  ['office',   '🏢 Kantor'],
+  ['settings', '⚙ Settings'],
+];
 
 export default function App() {
+  const [tab, setTab]             = useState('office');
   const [dashboard, setDashboard] = useState(null);
   const [employees, setEmployees] = useState([]);
   const [toast, setToast]         = useState(null);
@@ -26,12 +33,29 @@ export default function App() {
 
   return (
     <div className="shell">
-      <OfficeDashboard
-        dashboard={dashboard}
-        employees={employees}
-        onRefresh={loadCoreData}
-        notify={notify}
-      />
+
+      {tab === 'office' && (
+        <OfficeDashboard
+          dashboard={dashboard}
+          employees={employees}
+          onRefresh={loadCoreData}
+          notify={notify}
+        />
+      )}
+
+      {tab === 'settings' && (
+        <WorkspaceApprovalsView mode="settings" onRefresh={loadCoreData} notify={notify} />
+      )}
+
+      {/* Nav bar di bawah konten */}
+      <nav className="bottom-nav">
+        {NAV_ITEMS.map(([key, label]) => (
+          <button key={key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>
+            {label}
+          </button>
+        ))}
+      </nav>
+
       {toast && <div className={`toast ${toast.isErr ? 'err' : ''}`}>{toast.msg}</div>}
     </div>
   );
