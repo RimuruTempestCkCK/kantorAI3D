@@ -378,19 +378,10 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
     const aimB = new Vector3();
     const look = new Vector3();
     const placeCamera = (t: number) => {
-      const swing = reduce ? 0 : cinematic ? (portrait ? 0.14 : 0.32) * Math.sin(t * 0.21) : 0.03 * Math.sin(t * 0.15);
+      const swing = reduce ? 0 : (portrait ? 0.03 : 0.04) * Math.sin(t * 0.08);
       const a = (portrait ? 1.15 : Math.PI / 4) + swing;
-      let zoom = 1;
+      const zoom = 1.02 * (dunia.zoomJauh ?? 1);
       look.copy(home);
-      if (cinematic && !reduce) {
-        const i = Math.floor(t / SHOT);
-        const zA = shotAim(i - 1, aimA);
-        const zB = shotAim(i, aimB);
-        const f = Math.min(1, (t - i * SHOT) / 1.1);
-        const e = f * f * (3 - 2 * f);
-        look.copy(aimA).lerp(aimB, e);
-        zoom = (zA + (zB - zA) * e) * (1 + 0.03 * Math.sin(t * 0.5));
-      }
       camera.position.set(look.x + 17 * Math.sin(a), look.y + 13.5, look.z + 17 * Math.cos(a));
       camera.lookAt(look);
       if (camera.zoom !== zoom) {
@@ -498,44 +489,45 @@ export default function OfficeScene({ desks, night, boardCount, anchors, boardAn
           const dx = ahead.x - pos.x;
           const dz = ahead.z - pos.z;
           if (dx * dx + dz * dz > 1e-8) a.root.rotation.set(0, Math.atan2(-dx, -dz), 0);
-        } else if (spot === 'sofa' && k === 1) a.root.rotation.set(0, Math.PI, 0);
-        else a.root.rotation.set(0, 0, 0);
+        } else {
+          a.root.rotation.set(0, 0, 0);
+        }
         a.root.position.y = spot === 'sofa' && k === 1 ? -0.05 : 0;
         a.label.set(pos.x, (standing && !sitting ? 1.95 : (cinematic ? 1.75 : 2.1)) + hk * 2, pos.z);
         if (reduce) continue;
-        const s = Math.sin(t * 9 + a.phase);
+        const s = Math.sin(t * 6 + a.phase);
         if (!sitting) {
-          const bob = walking ? 0.03 * Math.abs(s) : 0;
+          const bob = walking ? 0.02 * Math.abs(s) : 0;
           a.body.position.y = 0.98 + bob;
           a.head.position.y = 1.48 + hk + bob;
           a.armL.position.y = a.armR.position.y = 1.18 + bob;
           a.legL.position.y = a.legR.position.y = 0.7;
-          a.legL.rotation.set(walking ? 0.6 * s : 0, 0, 0);
-          a.legR.rotation.set(walking ? -0.6 * s : 0, 0, 0);
-          a.armL.rotation.set(walking ? -0.5 * s : 0, 0, 0.08);
-          a.armR.rotation.set(walking ? 0.5 * s : 0, 0, -0.08);
-          a.head.rotation.set(walking ? 0 : -0.15, 0, 0);
+          a.legL.rotation.set(walking ? 0.45 * s : 0, 0, 0);
+          a.legR.rotation.set(walking ? -0.45 * s : 0, 0, 0);
+          a.armL.rotation.set(walking ? -0.4 * s : 0, 0, 0.08);
+          a.armR.rotation.set(walking ? 0.4 * s : 0, 0, -0.08);
+          a.head.rotation.set(walking ? 0 : -0.1, 0, 0);
         } else {
           a.legL.position.y = a.legR.position.y = 0.62;
-          a.legL.rotation.set(-1.4, 0, 0);
-          a.legR.rotation.set(-1.4, 0, 0);
+          a.legL.rotation.set(1.4, 0, 0);
+          a.legR.rotation.set(1.4, 0, 0);
           a.body.position.y = 0.92;
           a.head.position.y = 1.42 + hk;
           a.armL.position.y = a.armR.position.y = 1.12;
           if (busy) {
-            a.armL.rotation.set(-1.15 + 0.12 * Math.sin(t * 16 + a.phase), 0, 0.1);
-            a.armR.rotation.set(-1.15 + 0.12 * Math.sin(t * 16 + a.phase + 2), 0, -0.1);
-            a.body.position.y = 0.92 + 0.012 * Math.abs(s);
-            a.head.rotation.set(0.1 + 0.04 * Math.sin(t * 3 + a.phase), 0.08 * Math.sin(t * 1.3 + a.phase), 0);
+            a.armL.rotation.set(1.15 + 0.06 * Math.sin(t * 6 + a.phase), 0, 0.1);
+            a.armR.rotation.set(1.15 + 0.06 * Math.sin(t * 6 + a.phase + 2), 0, -0.1);
+            a.body.position.y = 0.92 + 0.004 * Math.sin(t * 2 + a.phase);
+            a.head.rotation.set(0.08 + 0.02 * Math.sin(t * 1.2 + a.phase), 0.05 * Math.sin(t * 0.7 + a.phase), 0);
           } else if (act === 'belajar') {
-            a.armL.rotation.set(-0.9, 0, 0.2);
-            a.armR.rotation.set(-0.9 + 0.2 * Math.max(0, Math.sin(t * 0.8 + a.phase)), 0, -0.2);
-            a.head.rotation.set(0.38 + 0.04 * Math.sin(t * 1.2 + a.phase), 0.32, 0);
+            a.armL.rotation.set(0.9, 0, 0.2);
+            a.armR.rotation.set(0.9 - 0.12 * Math.max(0, Math.sin(t * 0.6 + a.phase)), 0, -0.2);
+            a.head.rotation.set(0.32 + 0.02 * Math.sin(t * 0.8 + a.phase), 0.2, 0);
           } else {
-            a.armL.rotation.set(-0.5, 0, 0.12);
-            a.armR.rotation.set(-0.5, 0, -0.12);
-            a.body.position.y = 0.92 + 0.01 * Math.sin(t * 1.6 + a.phase);
-            a.head.rotation.set(0, 0.5 * Math.sin(t * 0.4 + a.phase), 0);
+            a.armL.rotation.set(0.5, 0, 0.12);
+            a.armR.rotation.set(0.5, 0, -0.12);
+            a.body.position.y = 0.92 + 0.005 * Math.sin(t * 1.1 + a.phase);
+            a.head.rotation.set(0, 0.12 * Math.sin(t * 0.35 + a.phase), 0);
           }
         }
       }

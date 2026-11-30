@@ -49,7 +49,7 @@ export default function App() {
 
   useEffect(() => {
     const start = performance.now();
-    const id = window.setInterval(() => { setT((performance.now() - start) / 1000); setNow(new Date()); }, 100);
+    const id = window.setInterval(() => { setT((performance.now() - start) / 1000); setNow(new Date()); }, 1000);
     return () => window.clearInterval(id);
   }, []);
 

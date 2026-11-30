@@ -92,17 +92,25 @@ export type IdleSpot = 'meja' | 'papan' | 'kopi' | 'sofa';
 export const IDLE_LABEL: Record<IdleSpot, string> = { meja: 'siap menerima perintah', papan: 'lihat Mission Board', kopi: 'ngopi dulu', sofa: 'ngobrol di sofa' };
 const SPOTS: readonly IdleSpot[] = ['papan', 'kopi', 'sofa'];
 
+function keyIndex(key: string): number {
+  const idx = AGEN.findIndex((a) => a.key === key);
+  if (idx >= 0) return idx;
+  let h = 0;
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0;
+  return Math.abs(h);
+}
+
 export function idleAt(key: string, t: number): { spot: IdleSpot; k: number; walking: boolean } {
-  const i = Math.max(0, AGEN.findIndex((a) => a.key === key));
-  const shifted = t + i * 5.3;
-  const cycle = ((shifted % 16) + 16) % 16;
-  const n = Math.floor(shifted / 16);
+  const i = keyIndex(key);
+  const shifted = t + i * 11.7;
+  const cycle = ((shifted % 48) + 48) % 48;
+  const n = Math.floor(shifted / 48);
   const spot = SPOTS[(((n + i) % 3) + 3) % 3]!;
   const ease = (x: number) => x * x * (3 - 2 * x);
-  if (cycle < 2.5) return { spot, k: ease(cycle / 2.5), walking: true };
-  if (cycle < 8) return { spot, k: 1, walking: false };
-  if (cycle < 10.5) return { spot, k: 1 - ease((cycle - 8) / 2.5), walking: true };
-  return { spot: 'meja', k: 0, walking: false };
+  if (cycle < 34) return { spot: 'meja', k: 0, walking: false };
+  if (cycle < 37) return { spot, k: ease((cycle - 34) / 3), walking: true };
+  if (cycle < 45) return { spot, k: 1, walking: false };
+  return { spot, k: 1 - ease((cycle - 45) / 3), walking: true };
 }
 
 /** URL: ?timelapse=1 (satu hari 30 detik), &rekam=1 (gambar per frame untuk skrip rekam), &jam=08.10 (jam tetap). */
