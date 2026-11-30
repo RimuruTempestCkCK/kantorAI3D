@@ -129,6 +129,7 @@ $router->get('/tasks', [TaskController::class, 'index']);
 $router->get('/tasks/:id', [TaskController::class, 'show']);
 $router->post('/tasks', [TaskController::class, 'create']);
 $router->post('/tasks/:id/execute', [TaskController::class, 'execute']);
+$router->post('/tasks/:id/open-vscode', [TaskController::class, 'openVsCode']);
 $router->post('/tasks/:id/cancel', [TaskController::class, 'cancel']);
 $router->post('/tasks/:id/assign', [TaskController::class, 'assign']);
 

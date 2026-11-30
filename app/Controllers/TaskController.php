@@ -161,28 +161,61 @@ final class TaskController
         }
         $userPrompt .= "\nBerikan hasil kerja yang lengkap, terstruktur (Markdown), dan siap digunakan.";
 
-        $systemPrompt = ContextService::buildSystemPrompt($emp);
+        // Snapshot file project sebelum Hermes berjalan (untuk deteksi perubahan)
+        $projectRoot = realpath(dirname(__DIR__, 2)) ?: dirname(__DIR__, 2);
+        $boundaryPrompt = "BATASAN WORKSPACE & KEAMANAN:\n"
+            . "- Root project Anda adalah: {$projectRoot}\n"
+            . "- Gunakan tool file dan terminal hanya di dalam direktori project di atas.\n"
+            . "- Jangan membaca, menulis, atau mengubah file di luar direktori project.\n"
+            . "- Jangan menjalankan perintah destruktif (mis. rm -rf, del /f /s, format, git push, git reset --hard, DROP TABLE) tanpa persetujuan eksplisit.\n"
+            . "- Jangan mengklaim file dibuat atau diubah kecuali Anda benar-benar menulisnya ke disk.";
+        $systemPrompt = ContextService::buildSystemPrompt($emp, $boundaryPrompt);
+        $snapshotBefore = self::snapshotProjectFiles($projectRoot);
 
         // Execute exclusively via Hermes Agent CLI (separated from GeminiService so tasks never run twice)
         $res = HermesService::executeTask(
             $userPrompt,
             $systemPrompt,
             [
-                'user_id' => (int) $user['id'],
+                'user_id'     => (int) $user['id'],
                 'employee_id' => $empId,
-                'project_id' => $projectId,
-                'task_id' => $id,
+                'project_id'  => $projectId,
+                'task_id'     => $id,
+                'working_dir' => $projectRoot,
             ]
         );
 
+        // Snapshot sesudah — deteksi file yang dibuat/diubah/dihapus
+        $snapshotAfter = self::snapshotProjectFiles($projectRoot);
+        $fileChanges   = self::diffSnapshots($snapshotBefore, $snapshotAfter);
+        $changeSummary = self::buildChangeSummary($fileChanges);
+        $terminalRuns  = $res['terminal_runs'] ?? [];
+        $terminalSummary = self::buildTerminalSummary($terminalRuns);
+
         if (!$res['ok']) {
-            $pdo->prepare("UPDATE tasks SET status = 'Failed', error_message = ? WHERE id = ?")->execute([$res['error'], $id]);
+            $errDetail = (string) ($res['error'] ?? 'Eksekusi Hermes gagal.');
+            if ($terminalSummary !== '') {
+                $errDetail .= "\n\n" . $terminalSummary;
+            }
+            if ($changeSummary !== '') {
+                $errDetail .= "\n\n" . $changeSummary;
+            }
+            $pdo->prepare("UPDATE tasks SET status = 'Failed', error_message = ? WHERE id = ?")->execute([mb_substr($errDetail, 0, 4000), $id]);
             $pdo->prepare("UPDATE ai_employees SET status = 'error', current_task_label = ? WHERE id = ?")->execute(['Gagal: ' . mb_substr((string) $res['error'], 0, 120), $empId]);
             ActivityLogger::log('ai_execution_failed', "Task '{$task['title']}' gagal (Hermes): {$res['error']}", (int) $user['id'], $empId, $projectId, $id);
             Response::error($res['error'] ?? 'Eksekusi Hermes gagal.', 502);
         }
 
         $outputText = $res['text'];
+
+        // Gabungkan ringkasan perintah terminal & perubahan file ke output jika ada
+        if ($terminalSummary !== '') {
+            $outputText .= "\n\n---\n\n" . $terminalSummary;
+        }
+        if ($changeSummary !== '') {
+            $outputText .= "\n\n---\n\n" . $changeSummary;
+        }
+
         $pdo->prepare("UPDATE tasks SET status = 'Completed', output_result = ?, completed_at = CURRENT_TIMESTAMP WHERE id = ?")->execute([$outputText, $id]);
         $pdo->prepare("UPDATE ai_employees SET status = 'idle', current_task_label = 'Selesai mengerjakan task', tasks_completed = tasks_completed + 1 WHERE id = ?")->execute([$empId]);
 
@@ -213,15 +246,37 @@ final class TaskController
 
         ActivityLogger::log('ai_execution_completed', "{$emp['name']} menyelesaikan task '{$task['title']}' via Hermes.", (int) $user['id'], $empId, $projectId, $id);
 
+        // Buka file yang diubah di VS Code jika code CLI tersedia dan ada file changes
+        $vscodeOpened = [];
+        if (!empty($fileChanges['created']) || !empty($fileChanges['modified'])) {
+            $codePath = self::resolveVsCodeCli();
+            if ($codePath !== null) {
+                $filesToOpen = array_merge($fileChanges['created'], $fileChanges['modified']);
+                foreach (array_slice($filesToOpen, 0, 5) as $relPath) {
+                    $absPath = $projectRoot . DIRECTORY_SEPARATOR . $relPath;
+                    if (is_file($absPath)) {
+                        $launch = self::launchVsCodeFile($codePath, $absPath);
+                        if ($launch['ok']) {
+                            $vscodeOpened[] = $relPath;
+                        }
+                    }
+                }
+            }
+        }
+
         Response::ok([
-            'task_id' => $id,
-            'status' => 'Completed',
-            'output_result' => $outputText,
-            'executor' => 'hermes',
-            'model_used' => $res['model_used'],
-            'session_id' => $res['session_id'],
-            'tokens' => $res['total_tokens'],
-            'latency_ms' => $res['latency_ms'],
+            'task_id'          => $id,
+            'status'           => 'Completed',
+            'output_result'    => $outputText,
+            'executor'         => 'hermes',
+            'model_used'       => $res['model_used'],
+            'session_id'       => $res['session_id'],
+            'tokens'           => $res['total_tokens'],
+            'latency_ms'       => $res['latency_ms'],
+            'file_changes'     => $fileChanges,
+            'terminal_runs'    => $terminalRuns,
+            'vscode_available' => self::resolveVsCodeCli() !== null,
+            'vscode_opened'    => $vscodeOpened,
         ], 'Task berhasil dijalankan oleh ' . $emp['name'] . ' (Hermes)');
     }
 
@@ -257,5 +312,201 @@ final class TaskController
         $pdo->prepare('UPDATE tasks SET assigned_employee_id = ? WHERE id = ? AND deleted_at IS NULL')->execute([$empId ?: null, $id]);
         ActivityLogger::log('task_assigned', "Task #{$id} ditugaskan ulang ke AI Employee #{$empId}.", (int) $user['id'], $empId ?: null, null, $id);
         Response::ok(null, 'Penugasan task diperbarui.');
+    }
+
+    // ─── File snapshot helpers ─────────────────────────────────────────────────
+
+    /**
+     * Snapshot relatif path => mtime|size untuk file project yang relevan.
+     * Mengabaikan node_modules, .git, storage/logs, dan artefak build.
+     * @return array<string, string>
+     */
+    private static function snapshotProjectFiles(string $root): array
+    {
+        $skip = ['node_modules', '.git', 'storage' . DIRECTORY_SEPARATOR . 'logs', 'storage' . DIRECTORY_SEPARATOR . 'ai_office.sqlite', '.playwright-mcp', 'tsconfig.tsbuildinfo'];
+        $map  = [];
+        try {
+            $it = new RecursiveIteratorIterator(
+                new RecursiveCallbackFilterIterator(
+                    new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS | FilesystemIterator::UNIX_PATHS),
+                    function (\SplFileInfo $f) use ($root, $skip): bool {
+                        $rel = ltrim(str_replace(str_replace('\\', '/', $root), '', str_replace('\\', '/', $f->getPathname())), '/');
+                        foreach ($skip as $s) {
+                            if (str_starts_with($rel, str_replace('\\', '/', $s))) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    }
+                ),
+                RecursiveIteratorIterator::LEAVES_ONLY
+            );
+            foreach ($it as $f) {
+                /** @var \SplFileInfo $f */
+                $rel = ltrim(str_replace(str_replace('\\', '/', $root), '', str_replace('\\', '/', $f->getPathname())), '/');
+                $map[$rel] = $f->getMTime() . '|' . $f->getSize();
+            }
+        } catch (Throwable) {}
+        return $map;
+    }
+
+    /**
+     * @param array<string,string> $before
+     * @param array<string,string> $after
+     * @return array{created:string[], modified:string[], deleted:string[]}
+     */
+    private static function diffSnapshots(array $before, array $after): array
+    {
+        $created  = [];
+        $modified = [];
+        $deleted  = [];
+        foreach ($after as $path => $sig) {
+            if (!isset($before[$path])) {
+                $created[] = $path;
+            } elseif ($before[$path] !== $sig) {
+                $modified[] = $path;
+            }
+        }
+        foreach (array_keys($before) as $path) {
+            if (!isset($after[$path])) {
+                $deleted[] = $path;
+            }
+        }
+        return ['created' => $created, 'modified' => $modified, 'deleted' => $deleted];
+    }
+
+    public static function openVsCode(array $params): void
+    {
+        Auth::requireAuth();
+        $data = Request::json();
+        $relPath = ltrim(str_replace(['\\', "\0"], ['/', ''], trim((string) ($data['path'] ?? ''))), '/');
+        if ($relPath === '' || str_contains($relPath, '..')) {
+            Response::error('Path file tidak valid.', 422);
+        }
+
+        $projectRoot = realpath(dirname(__DIR__, 2)) ?: dirname(__DIR__, 2);
+        $absPath = realpath($projectRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relPath));
+        if ($absPath === false || !str_starts_with($absPath, $projectRoot) || !is_file($absPath)) {
+            Response::error('File tidak ditemukan di dalam direktori project.', 404);
+        }
+
+        $codePath = self::resolveVsCodeCli();
+        if ($codePath === null) {
+            Response::error('VS Code CLI (code) tidak tersedia di environment ini.', 503);
+        }
+
+        $launch = self::launchVsCodeFile($codePath, $absPath);
+        if (!$launch['ok']) {
+            Response::error('Gagal membuka file di VS Code: ' . $launch['error'], 500);
+        }
+
+        Response::ok(['opened' => $relPath], "File {$relPath} dibuka di VS Code.");
+    }
+
+    /**
+     * Jalankan `code -r <absPath>` secara aman meski path mengandung spasi (Windows).
+     *
+     * @return array{ok:bool, error:string}
+     */
+    private static function launchVsCodeFile(string $codePath, string $absPath): array
+    {
+        $proc = @proc_open(
+            [$codePath, '-r', $absPath],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes
+        );
+        if (!is_resource($proc)) {
+            return ['ok' => false, 'error' => 'proc_open gagal menjalankan VS Code CLI.'];
+        }
+        fclose($pipes[0]);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exit = proc_close($proc);
+        if ($exit !== 0) {
+            $msg = trim((string) $stderr) ?: trim((string) $stdout) ?: "exit code {$exit}";
+            return ['ok' => false, 'error' => $msg];
+        }
+        return ['ok' => true, 'error' => ''];
+    }
+
+    /** Bangun blok Markdown ringkasan perintah terminal yang dijalankan Hermes. */
+    private static function buildTerminalSummary(array $terminalRuns): string
+    {
+        if (empty($terminalRuns)) {
+            return '';
+        }
+        $lines = ['## 💻 Ringkasan Perintah Terminal', ''];
+        foreach ($terminalRuns as $i => $run) {
+            $cmd = trim((string) ($run['command'] ?? ''));
+            $exit = (int) ($run['exit_code'] ?? 0);
+            $dur = (int) ($run['duration_ms'] ?? 0);
+            $status = ($run['is_error'] ?? false) ? "❌ Gagal (exit {$exit})" : "✅ Sukses (exit {$exit})";
+            $lines[] = ($i + 1) . ". `{$cmd}` — {$status} ({$dur} ms)";
+            $out = trim((string) ($run['output'] ?? ''));
+            if ($out !== '') {
+                $snippet = mb_substr($out, 0, 800);
+                $lines[] = "```text\n{$snippet}\n```";
+            }
+            if (!empty($run['error'])) {
+                $lines[] = "> Error: " . mb_substr((string) $run['error'], 0, 300);
+            }
+        }
+        return implode("\n", $lines);
+    }
+
+    /** Bangun blok Markdown ringkasan perubahan file. */
+    private static function buildChangeSummary(array $fileChanges): string
+    {
+        $lines = [];
+        if (!empty($fileChanges['created'])) {
+            $lines[] = '### 📄 File Dibuat';
+            foreach ($fileChanges['created'] as $p) {
+                $lines[] = "- `{$p}`";
+            }
+        }
+        if (!empty($fileChanges['modified'])) {
+            $lines[] = '### ✏️ File Diubah';
+            foreach ($fileChanges['modified'] as $p) {
+                $lines[] = "- `{$p}`";
+            }
+        }
+        if (!empty($fileChanges['deleted'])) {
+            $lines[] = '### 🗑️ File Dihapus';
+            foreach ($fileChanges['deleted'] as $p) {
+                $lines[] = "- `{$p}`";
+            }
+        }
+        if (empty($lines)) {
+            return '';
+        }
+        return "## 📂 Ringkasan Perubahan File\n\n" . implode("\n", $lines);
+    }
+
+    /**
+     * Cari executable `code` VS Code CLI di lingkungan Windows.
+     * Hanya mengizinkan path di instalasi resmi VS Code atau PATH system.
+     */
+    private static function resolveVsCodeCli(): ?string
+    {
+        $candidates = [];
+        $local = getenv('LOCALAPPDATA') ?: '';
+        if ($local !== '') {
+            $candidates[] = $local . '\Programs\Microsoft VS Code\bin\code.cmd';
+            $candidates[] = $local . '\Programs\Microsoft VS Code\bin\code';
+        }
+        foreach ($candidates as $c) {
+            if (is_file($c)) {
+                return $c;
+            }
+        }
+        // Fallback: cek PATH
+        $output = [];
+        @exec('where.exe code 2>NUL', $output);
+        if (!empty($output[0]) && is_file(trim($output[0]))) {
+            return trim($output[0]);
+        }
+        return null;
     }
 }

@@ -67,6 +67,8 @@ final class HermesService
     {
         $bin = self::resolveExecutable();
         $useWsl = Config::bool('HERMES_USE_WSL', false);
+        $envDir = trim((string) Config::get('HERMES_WORKING_DIR', ''));
+        $workingDir = ($envDir !== '' && is_dir($envDir)) ? $envDir : dirname(__DIR__, 2);
         return [
             'installed' => $useWsl ? (self::which('wsl') !== null) : ($bin !== null),
             'mode' => $useWsl ? 'wsl' : 'native',
@@ -74,6 +76,10 @@ final class HermesService
             'timeout' => max(15, Config::int('HERMES_TIMEOUT', 120)),
             'provider' => trim((string) Config::get('HERMES_PROVIDER', '')) ?: null,
             'model' => Config::get('HERMES_MODEL', '') ?: null,
+            'toolsets' => trim((string) Config::get('HERMES_TOOLSETS', '')) ?: null,
+            'max_turns' => Config::int('HERMES_MAX_TURNS', 0),
+            'yolo' => Config::bool('HERMES_YOLO', false),
+            'working_dir' => $workingDir,
         ];
     }
 
@@ -111,16 +117,32 @@ final class HermesService
         $fullPrompt = self::composePrompt($userPrompt, $systemInstruction);
         $cwd = isset($options['working_dir']) && is_dir((string) $options['working_dir'])
             ? (string) $options['working_dir']
-            : dirname(__DIR__, 2);
+            : (function (): string {
+                $envDir = trim((string) Config::get('HERMES_WORKING_DIR', ''));
+                if ($envDir !== '' && is_dir($envDir)) {
+                    return $envDir;
+                }
+                return dirname(__DIR__, 2);
+            })();
 
         $start = microtime(true);
         $procResult = self::runProcess($cmdArgs, $fullPrompt, $cwd, $timeout);
         $latencyMs = (int) round((microtime(true) - $start) * 1000);
 
+        $parsed = self::parseStreamJsonOutput($procResult['stdout']);
+
         if ($procResult['timed_out']) {
             $err = "Eksekusi Hermes melebihi batas waktu ({$timeout} detik).";
             self::logUsage('hermes:timeout', 0, 0, 0, $latencyMs, 'error', $err, $options);
-            return self::failResult($err, 'hermes:timeout', $latencyMs, 124);
+            return self::failResult(
+                $err,
+                'hermes:timeout',
+                $latencyMs,
+                124,
+                $parsed['session_id'],
+                $parsed['terminal_runs'],
+                $parsed['tool_calls']
+            );
         }
 
         if ($procResult['spawn_error'] !== null) {
@@ -129,7 +151,6 @@ final class HermesService
             return self::failResult($err, 'hermes:spawn_error', $latencyMs, $procResult['exit_code']);
         }
 
-        $parsed = self::parseStreamJsonOutput($procResult['stdout']);
         $modelUsed = $parsed['model'] !== '' ? $parsed['model'] : (Config::get('HERMES_MODEL', '') ?: 'hermes-default');
         $exitCode = $parsed['exit_code'] ?? $procResult['exit_code'];
         $text = trim($parsed['text']);
@@ -154,7 +175,15 @@ final class HermesService
             }
             $errMsg = implode(' | ', $parts);
             self::logUsage('hermes:' . $modelUsed, $parsed['prompt_tokens'], $parsed['completion_tokens'], $parsed['total_tokens'], $latencyMs, 'error', $errMsg, $options);
-            return self::failResult($errMsg, $modelUsed, $latencyMs, $exitCode, $parsed['session_id']);
+            return self::failResult(
+                $errMsg,
+                $modelUsed,
+                $latencyMs,
+                $exitCode,
+                $parsed['session_id'],
+                $parsed['terminal_runs'],
+                $parsed['tool_calls']
+            );
         }
 
         self::logUsage(
@@ -179,6 +208,8 @@ final class HermesService
             'latency_ms' => $parsed['duration_ms'] > 0 ? $parsed['duration_ms'] : $latencyMs,
             'exit_code' => 0,
             'error' => null,
+            'terminal_runs' => $parsed['terminal_runs'],
+            'tool_calls' => $parsed['tool_calls'],
         ];
     }
 
@@ -204,6 +235,9 @@ final class HermesService
         $durationMs = 0;
         $error = null;
         $sawJsonEvent = false;
+        $pendingTools = [];
+        $toolCalls = [];
+        $terminalRuns = [];
 
         foreach ($lines as $line) {
             $trimmed = trim($line);
@@ -223,6 +257,43 @@ final class HermesService
                 }
                 if (!empty($obj['session_id'])) {
                     $sessionId = (string) $obj['session_id'];
+                }
+            } elseif ($type === 'tool_use') {
+                $callId = (string) ($obj['tool_call_id'] ?? ('call_' . count($pendingTools)));
+                $pendingTools[$callId] = [
+                    'name' => (string) ($obj['name'] ?? 'unknown'),
+                    'tool_call_id' => $callId,
+                    'input' => is_array($obj['input'] ?? null) ? $obj['input'] : [],
+                ];
+            } elseif ($type === 'tool_result') {
+                $callId = (string) ($obj['tool_call_id'] ?? '');
+                $toolName = (string) ($obj['name'] ?? ($pendingTools[$callId]['name'] ?? 'unknown'));
+                $input = $pendingTools[$callId]['input'] ?? [];
+                $duration = (int) ($obj['duration_ms'] ?? 0);
+                $isError = (bool) ($obj['is_error'] ?? false);
+                $rawOut = $obj['output'] ?? '';
+                $decodedOut = is_string($rawOut) ? json_decode($rawOut, true) : (is_array($rawOut) ? $rawOut : null);
+
+                $toolCalls[] = [
+                    'name' => $toolName,
+                    'tool_call_id' => $callId,
+                    'is_error' => $isError,
+                    'duration_ms' => $duration,
+                ];
+
+                if ($toolName === 'terminal') {
+                    $cmd = (string) ($input['command'] ?? '');
+                    $cmdOut = is_array($decodedOut) ? (string) ($decodedOut['output'] ?? '') : (is_string($rawOut) ? $rawOut : '');
+                    $cmdExit = is_array($decodedOut) && isset($decodedOut['exit_code']) ? (int) $decodedOut['exit_code'] : ($isError ? 1 : 0);
+                    $cmdErr = is_array($decodedOut) && !empty($decodedOut['error']) ? (string) $decodedOut['error'] : null;
+                    $terminalRuns[] = [
+                        'command' => $cmd,
+                        'exit_code' => $cmdExit,
+                        'output' => mb_substr(trim($cmdOut), 0, 2000),
+                        'error' => $cmdErr,
+                        'is_error' => $isError || $cmdExit !== 0,
+                        'duration_ms' => $duration,
+                    ];
                 }
             } elseif ($type === 'text' && isset($obj['text'])) {
                 $deltas[] = (string) $obj['text'];
@@ -262,6 +333,8 @@ final class HermesService
                 'total_tokens' => 0,
                 'duration_ms' => 0,
                 'error' => null,
+                'terminal_runs' => [],
+                'tool_calls' => [],
             ];
         }
 
@@ -277,6 +350,8 @@ final class HermesService
             'total_tokens' => $totalTokens,
             'duration_ms' => $durationMs,
             'error' => $error,
+            'terminal_runs' => $terminalRuns,
+            'tool_calls' => $toolCalls,
         ];
     }
 
@@ -484,7 +559,9 @@ final class HermesService
         string $modelUsed,
         int $latencyMs,
         int $exitCode = 1,
-        ?string $sessionId = null
+        ?string $sessionId = null,
+        array $terminalRuns = [],
+        array $toolCalls = []
     ): array {
         return [
             'ok' => false,
@@ -497,6 +574,8 @@ final class HermesService
             'latency_ms' => $latencyMs,
             'exit_code' => $exitCode,
             'error' => $error,
+            'terminal_runs' => $terminalRuns,
+            'tool_calls' => $toolCalls,
         ];
     }
 

@@ -58,9 +58,26 @@ export default function TaskPanel({ employees, tasks, onRefresh, notify, onClose
   const assign = (taskId: number, employeeId: string) => run(`assign-${taskId}`, async () => {
     await apiFetch(`/tasks/${taskId}/assign`, { method: 'POST', body: JSON.stringify({ assigned_employee_id: Number(employeeId) || 0 }) }); notify('Penugasan diperbarui.');
   });
-  const execute = (task: Task) => run(`exec-${task.id}`, async () => { const r = await apiFetch(`/tasks/${task.id}/execute`, { method: 'POST' }); notify(r.message || 'Task dijalankan.'); });
+  const execute = (task: Task) => run(`exec-${task.id}`, async () => {
+    const r = await apiFetch<{ vscode_opened?: string[] }>(`/tasks/${task.id}/execute`, { method: 'POST' });
+    const opened = (r.data as any)?.vscode_opened;
+    const suffix = Array.isArray(opened) && opened.length ? ` · VS Code: ${opened.join(', ')}` : '';
+    notify((r.message || 'Task dijalankan.') + suffix);
+  });
+  const openVsCode = (taskId: number, path: string) => run(`vscode-${taskId}-${path}`, async () => {
+    const r = await apiFetch(`/tasks/${taskId}/open-vscode`, { method: 'POST', body: JSON.stringify({ path }) });
+    notify(r.message || `Dibuka di VS Code: ${path}`);
+  });
   const cancel = (task: Task) => { if (!confirm(`Batalkan task "${task.title}"?`)) return; return run(`cancel-${task.id}`, async () => { const r = await apiFetch(`/tasks/${task.id}/cancel`, { method: 'POST' }); notify(r.message || 'Task dibatalkan.'); }); };
   const shown = detail || selected;
+  const shownOutput = detail?.output_result || shown?.output_result || '';
+  const changedFiles = useMemo(() => {
+    const idx = shownOutput.indexOf('## 📂 Ringkasan Perubahan File');
+    if (idx === -1) return [];
+    const section = shownOutput.slice(idx);
+    const matches = Array.from(section.matchAll(/^- `([^`]+)`/gm)).map((m) => m[1]);
+    return Array.from(new Set(matches));
+  }, [shownOutput]);
 
   return (
     <div className="ko-task-overlay" role="dialog" aria-label="Task Management" onClick={onClose}>
@@ -106,8 +123,20 @@ export default function TaskPanel({ employees, tasks, onRefresh, notify, onClose
               <div className="ko-task-meta"><div><span>Mulai:</span> {fmt(shown.started_at)}</div><div><span>Selesai:</span> {fmt(shown.completed_at)}</div></div>
               {shown.description && <div className="ko-task-box"><div className="ko-task-label">Deskripsi</div>{shown.description}</div>}
               {shown.input_data && <div className="ko-task-box"><div className="ko-task-label">Input</div>{shown.input_data}</div>}
-              {shown.error_message && <div className="ko-task-box err"><div className="ko-task-label">Error</div>{shown.error_message}</div>}
-              {(detail?.output_result || shown.output_result) && <div className="ko-task-box"><div className="ko-task-label">Output</div><pre>{detail?.output_result || shown.output_result}</pre></div>}
+              {shown.error_message && <div className="ko-task-box err"><div className="ko-task-label">Error</div><pre>{shown.error_message}</pre></div>}
+              {changedFiles.length > 0 && (
+                <div className="ko-task-box">
+                  <div className="ko-task-label">File Berubah (Buka di VS Code)</div>
+                  <div className="ko-task-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                    {changedFiles.map((fp) => (
+                      <button key={fp} type="button" onClick={() => openVsCode(Number(shown.id), fp)} disabled={!!busy[`vscode-${shown.id}-${fp}`]}>
+                        {busy[`vscode-${shown.id}-${fp}`] ? 'Membuka...' : `VS Code: ${fp}`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {shownOutput && <div className="ko-task-box"><div className="ko-task-label">Output</div><pre>{shownOutput}</pre></div>}
             </>}
           </div>
         </div>
