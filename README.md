@@ -117,3 +117,39 @@ Buka browser di `http://localhost:5173` (request `/api/*` otomatis di-proxy ke `
   ```bash
   npm run build
   ```
+
+---
+
+## 5. Arsitektur Singkat
+
+```text
++----------------------------------+
+|        Pengguna di Browser       |
++----------------------------------+
+                 |
+                 v
++----------------------------------+
+|   Frontend 3D (React + Three.js) |
+|   src/ -> build ke index.html    |
++----------------------------------+
+                 |  (Request /api/*)
+                 v
++----------------------------------+
+|     Backend PHP (index.php)      |
+|  Melayani SPA & API Controllers  |
++----------------------------------+
+     |            |            |
+     | Task       | Chat/Mgr   | Data
+     v            v            v
++----------+ +----------+ +--------------------+
+| Hermes   | | Gemini   | | SQLite Database    |
+| Service  | | Service  | | storage/           |
++----------+ +----------+ | ai_office.sqlite   |
+     |            |       +--------------------+
+     v            v
++----------+ +----------+
+| Hermes   | | Google   |
+| Agent CLI| | Gemini   |
+| (.env)   | | API      |
++----------+ +----------+
+```
