@@ -10,6 +10,35 @@ $uriPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 
 // Serve built React SPA for non-API routes
 if (!str_starts_with($uriPath, '/api')) {
+    $publicPath = realpath(__DIR__ . $uriPath);
+    $root = realpath(__DIR__);
+    if ($publicPath && $root && str_starts_with($publicPath, $root) && is_file($publicPath)) {
+        $ext = strtolower(pathinfo($publicPath, PATHINFO_EXTENSION));
+        $mime = match ($ext) {
+            'js', 'mjs' => 'application/javascript; charset=utf-8',
+            'css' => 'text/css; charset=utf-8',
+            'json', 'map' => 'application/json; charset=utf-8',
+            'svg' => 'image/svg+xml',
+            'png' => 'image/png',
+            'jpg', 'jpeg' => 'image/jpeg',
+            'gif' => 'image/gif',
+            'webp' => 'image/webp',
+            'ico' => 'image/x-icon',
+            'woff' => 'font/woff',
+            'woff2' => 'font/woff2',
+            'ttf' => 'font/ttf',
+            default => mime_content_type($publicPath) ?: 'application/octet-stream',
+        };
+        header('Content-Type: ' . $mime);
+        if (str_contains($uriPath, '/assets/')) {
+            header('Cache-Control: public, max-age=31536000, immutable');
+        } else {
+            header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+        }
+        readfile($publicPath);
+        exit;
+    }
+
     $spaFile = __DIR__ . '/index.html';
     if (is_file($spaFile)) {
         header('Content-Type: text/html; charset=utf-8');
@@ -38,6 +67,7 @@ require_once $appRoot . '/Core/Validator.php';
 
 // Services
 require_once $appRoot . '/Services/GeminiService.php';
+require_once $appRoot . '/Services/HermesService.php';
 require_once $appRoot . '/Services/ActivityLogger.php';
 require_once $appRoot . '/Services/ContextService.php';
 require_once $appRoot . '/Services/WorkspaceService.php';
@@ -70,6 +100,9 @@ $router->get('/health', function (): void {
     Response::ok([
         'status' => 'ok',
         'php' => PHP_VERSION,
+        'task_executor' => 'hermes',
+        'hermes_installed' => HermesService::isInstalled(),
+        'hermes' => HermesService::status(),
         'gemini_configured' => GeminiService::isConfigured(),
     ]);
 });

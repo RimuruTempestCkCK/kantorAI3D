@@ -125,7 +125,7 @@ final class TaskController
         $projectId = $task['project_id'] ? (int) $task['project_id'] : null;
 
         // Mark In Progress
-        $pdo->prepare("UPDATE tasks SET status = 'In Progress', started_at = CURRENT_TIMESTAMP, error_message = NULL WHERE id = ?")->execute([$id]);
+        $pdo->prepare("UPDATE tasks SET status = 'In Progress', started_at = CURRENT_TIMESTAMP, completed_at = NULL, error_message = NULL WHERE id = ?")->execute([$id]);
         $pdo->prepare("UPDATE ai_employees SET status = 'working', current_task_label = ? WHERE id = ?")->execute([mb_substr($task['title'], 0, 200), $empId]);
         ActivityLogger::log('ai_execution_started', "{$emp['name']} mulai mengerjakan task '{$task['title']}'.", (int) $user['id'], $empId, $projectId, $id);
 
@@ -163,10 +163,10 @@ final class TaskController
 
         $systemPrompt = ContextService::buildSystemPrompt($emp);
 
-        $res = GeminiService::generate(
-            [['role' => 'user', 'parts' => [['text' => $userPrompt]]]],
+        // Execute exclusively via Hermes Agent CLI (separated from GeminiService so tasks never run twice)
+        $res = HermesService::executeTask(
+            $userPrompt,
             $systemPrompt,
-            $emp['gemini_model'],
             [
                 'user_id' => (int) $user['id'],
                 'employee_id' => $empId,
@@ -178,8 +178,8 @@ final class TaskController
         if (!$res['ok']) {
             $pdo->prepare("UPDATE tasks SET status = 'Failed', error_message = ? WHERE id = ?")->execute([$res['error'], $id]);
             $pdo->prepare("UPDATE ai_employees SET status = 'error', current_task_label = ? WHERE id = ?")->execute(['Gagal: ' . mb_substr((string) $res['error'], 0, 120), $empId]);
-            ActivityLogger::log('ai_execution_failed', "Task '{$task['title']}' gagal: {$res['error']}", (int) $user['id'], $empId, $projectId, $id);
-            Response::error($res['error'] ?? 'Eksekusi Gemini gagal.', 502);
+            ActivityLogger::log('ai_execution_failed', "Task '{$task['title']}' gagal (Hermes): {$res['error']}", (int) $user['id'], $empId, $projectId, $id);
+            Response::error($res['error'] ?? 'Eksekusi Hermes gagal.', 502);
         }
 
         $outputText = $res['text'];
@@ -211,15 +211,18 @@ final class TaskController
             }
         }
 
-        ActivityLogger::log('ai_execution_completed', "{$emp['name']} menyelesaikan task '{$task['title']}'.", (int) $user['id'], $empId, $projectId, $id);
+        ActivityLogger::log('ai_execution_completed', "{$emp['name']} menyelesaikan task '{$task['title']}' via Hermes.", (int) $user['id'], $empId, $projectId, $id);
 
         Response::ok([
             'task_id' => $id,
             'status' => 'Completed',
             'output_result' => $outputText,
+            'executor' => 'hermes',
+            'model_used' => $res['model_used'],
+            'session_id' => $res['session_id'],
             'tokens' => $res['total_tokens'],
             'latency_ms' => $res['latency_ms'],
-        ], 'Task berhasil dijalankan oleh ' . $emp['name']);
+        ], 'Task berhasil dijalankan oleh ' . $emp['name'] . ' (Hermes)');
     }
 
     public static function cancel(array $params): void

@@ -270,7 +270,7 @@ final class EmployeeController
         }
 
         $taskLabel = $action === 'visit' ? 'Koordinasi dgn rekan' : ($action === 'roam' ? 'Cari inspirasi' : 'Aktif');
-        $pdo->prepare("UPDATE ai_employees SET status = 'idle', current_task_label = ?, tasks_completed = tasks_completed + 1 WHERE id = ?")
+        $pdo->prepare("UPDATE ai_employees SET status = 'idle', current_task_label = ? WHERE id = ?")
             ->execute([$taskLabel, $id]);
 
         ActivityLogger::log('employee_thought', "{$emp['name']} ({$emp['role_title']}) menyampaikan pendapat di diskusi tim.", (int) $user['id'], $id);
