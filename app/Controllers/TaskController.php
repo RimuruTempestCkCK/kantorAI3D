@@ -61,6 +61,23 @@ final class TaskController
         $outStmt->execute([$id]);
         $task['outputs'] = $outStmt->fetchAll();
 
+        $actStmt = $pdo->prepare(
+            'SELECT a.*, e.name AS employee_name
+             FROM activity_logs a
+             LEFT JOIN ai_employees e ON e.id = a.employee_id
+             WHERE a.task_id = ?
+             ORDER BY a.id ASC'
+        );
+        $actStmt->execute([$id]);
+        $task['activities'] = $actStmt->fetchAll();
+
+        $meta = StudioService::loadRunMeta($id);
+        if ($meta !== null) {
+            // Jangan kirim isi file penuh di detail task; cukup ringkasan untuk Workspace/Diff Viewer
+            unset($meta['before_contents'], $meta['after_contents']);
+            $task['run_meta'] = $meta;
+        }
+
         Response::ok($task);
     }
 
@@ -109,181 +126,36 @@ final class TaskController
         if ($task['status'] === 'Cancelled') {
             Response::error('Task yang dibatalkan tidak dapat dijalankan.', 422);
         }
+        if ($task['status'] === 'In Progress' || $task['status'] === 'Queued') {
+            Response::error('Task sedang berjalan atau sudah berada di antrean.', 422);
+        }
 
         $empId = $task['assigned_employee_id'] ? (int) $task['assigned_employee_id'] : null;
         if ($empId === null) {
             Response::error('Task belum memiliki AI Employee yang ditugaskan.', 422);
         }
 
-        $eStmt = $pdo->prepare('SELECT * FROM ai_employees WHERE id = ? AND deleted_at IS NULL LIMIT 1');
+        $eStmt = $pdo->prepare('SELECT id, name FROM ai_employees WHERE id = ? AND deleted_at IS NULL LIMIT 1');
         $eStmt->execute([$empId]);
         $emp = $eStmt->fetch();
         if (!$emp) {
             Response::error('AI Employee tidak ditemukan.', 404);
         }
 
-        $projectId = $task['project_id'] ? (int) $task['project_id'] : null;
+        $data = Request::json();
+        $autoQa = !isset($data['auto_qa']) || (bool) $data['auto_qa'];
 
-        // Mark In Progress
-        $pdo->prepare("UPDATE tasks SET status = 'In Progress', started_at = CURRENT_TIMESTAMP, completed_at = NULL, error_message = NULL WHERE id = ?")->execute([$id]);
-        $pdo->prepare("UPDATE ai_employees SET status = 'working', current_task_label = ? WHERE id = ?")->execute([mb_substr($task['title'], 0, 200), $empId]);
-        ActivityLogger::log('ai_execution_started', "{$emp['name']} mulai mengerjakan task '{$task['title']}'.", (int) $user['id'], $empId, $projectId, $id);
-
-        // Build bounded context
-        $contextBlock = ContextService::buildContext($task['title'] . ' ' . ($task['description'] ?? ''), $projectId);
-        $prevOutputsBlock = '';
-        if ($projectId !== null) {
-            $prevStmt = $pdo->prepare(
-                "SELECT title, output_result FROM tasks
-                 WHERE project_id = ? AND id != ? AND status = 'Completed' AND output_result IS NOT NULL
-                 ORDER BY step_order ASC, id ASC LIMIT 4"
-            );
-            $prevStmt->execute([$projectId, $id]);
-            $prevRows = $prevStmt->fetchAll();
-            if (!empty($prevRows)) {
-                $parts = array_map(fn($r) => "- {$r['title']}:\n" . mb_substr((string) $r['output_result'], 0, 1200), $prevRows);
-                $prevOutputsBlock = "\n\n=== HASIL TASK SEBELUMNYA DI PROYEK INI ===\n" . implode("\n\n", $parts);
-            }
-        }
-
-        $userPrompt = "Tugas Anda: {$task['title']}\n";
-        if (!empty($task['description'])) {
-            $userPrompt .= "Deskripsi: {$task['description']}\n";
-        }
-        if (!empty($task['input_data'])) {
-            $userPrompt .= "Input Tambahan: {$task['input_data']}\n";
-        }
-        if ($contextBlock !== '') {
-            $userPrompt .= "\n{$contextBlock}\n";
-        }
-        if ($prevOutputsBlock !== '') {
-            $userPrompt .= $prevOutputsBlock . "\n";
-        }
-        $userPrompt .= "\nBerikan hasil kerja yang lengkap, terstruktur (Markdown), dan siap digunakan.";
-
-        // Snapshot file project sebelum Hermes berjalan (untuk deteksi perubahan)
-        $projectRoot = realpath(dirname(__DIR__, 2)) ?: dirname(__DIR__, 2);
-        $boundaryPrompt = "BATASAN WORKSPACE & KEAMANAN:\n"
-            . "- Root project Anda adalah: {$projectRoot}\n"
-            . "- Gunakan tool file dan terminal hanya di dalam direktori project di atas.\n"
-            . "- Jangan membaca, menulis, atau mengubah file di luar direktori project.\n"
-            . "- Jangan menjalankan perintah destruktif (mis. rm -rf, del /f /s, format, git push, git reset --hard, DROP TABLE) tanpa persetujuan eksplisit.\n"
-            . "- Jangan mengklaim file dibuat atau diubah kecuali Anda benar-benar menulisnya ke disk.";
-        $systemPrompt = ContextService::buildSystemPrompt($emp, $boundaryPrompt);
-        $snapshotBefore = self::snapshotProjectFiles($projectRoot);
-
-        // Execute exclusively via Hermes Agent CLI (separated from GeminiService so tasks never run twice)
-        $res = HermesService::executeTask(
-            $userPrompt,
-            $systemPrompt,
-            [
-                'user_id'     => (int) $user['id'],
-                'employee_id' => $empId,
-                'project_id'  => $projectId,
-                'task_id'     => $id,
-                'working_dir' => $projectRoot,
-            ]
-        );
-
-        // Snapshot sesudah — deteksi file yang dibuat/diubah/dihapus
-        $snapshotAfter = self::snapshotProjectFiles($projectRoot);
-        $fileChanges   = self::diffSnapshots($snapshotBefore, $snapshotAfter);
-        $changeSummary = self::buildChangeSummary($fileChanges);
-        $terminalRuns  = $res['terminal_runs'] ?? [];
-        $terminalSummary = self::buildTerminalSummary($terminalRuns);
-
-        if (!$res['ok']) {
-            $errDetail = (string) ($res['error'] ?? 'Eksekusi Hermes gagal.');
-            if ($terminalSummary !== '') {
-                $errDetail .= "\n\n" . $terminalSummary;
-            }
-            if ($changeSummary !== '') {
-                $errDetail .= "\n\n" . $changeSummary;
-            }
-            $pdo->prepare("UPDATE tasks SET status = 'Failed', error_message = ? WHERE id = ?")->execute([mb_substr($errDetail, 0, 4000), $id]);
-            $pdo->prepare("UPDATE ai_employees SET status = 'error', current_task_label = ? WHERE id = ?")->execute(['Gagal: ' . mb_substr((string) $res['error'], 0, 120), $empId]);
-            ActivityLogger::log('ai_execution_failed', "Task '{$task['title']}' gagal (Hermes): {$res['error']}", (int) $user['id'], $empId, $projectId, $id);
-            Response::error($res['error'] ?? 'Eksekusi Hermes gagal.', 502);
-        }
-
-        $outputText = $res['text'];
-
-        // Gabungkan ringkasan perintah terminal & perubahan file ke output jika ada
-        if ($terminalSummary !== '') {
-            $outputText .= "\n\n---\n\n" . $terminalSummary;
-        }
-        if ($changeSummary !== '') {
-            $outputText .= "\n\n---\n\n" . $changeSummary;
-        }
-
-        $pdo->prepare("UPDATE tasks SET status = 'Completed', output_result = ?, completed_at = CURRENT_TIMESTAMP WHERE id = ?")->execute([$outputText, $id]);
-        $pdo->prepare("UPDATE ai_employees SET status = 'idle', current_task_label = 'Selesai mengerjakan task', tasks_completed = tasks_completed + 1 WHERE id = ?")->execute([$empId]);
-
-        $verStmt = $pdo->prepare('SELECT COALESCE(MAX(version), 0) + 1 FROM task_outputs WHERE task_id = ?');
-        $verStmt->execute([$id]);
-        $nextVer = (int) $verStmt->fetchColumn();
-
-        $pdo->prepare('INSERT INTO task_outputs (task_id, employee_id, output_type, title, content, version) VALUES (?, ?, ?, ?, ?, ?)')
-            ->execute([$id, $empId, 'markdown', $task['title'], $outputText, $nextVer]);
-
-        if ($projectId !== null) {
-            ProjectController::recalculateProgress($pdo, $projectId);
-            // Save output to project workspace if enabled
-            try {
-                $slugName = preg_replace('/[^a-zA-Z0-9_-]+/', '_', strtolower($task['title']));
-                WorkspaceService::writeProjectFile(
-                    $projectId,
-                    "task_{$id}_{$slugName}.md",
-                    "# {$task['title']}\n\nDikerjakan oleh: {$emp['name']} ({$emp['role_title']})\n\n---\n\n{$outputText}",
-                    $id,
-                    $empId,
-                    (int) $user['id']
-                );
-            } catch (Throwable) {
-                // Non-fatal
-            }
-        }
-
-        ActivityLogger::log('ai_execution_completed', "{$emp['name']} menyelesaikan task '{$task['title']}' via Hermes.", (int) $user['id'], $empId, $projectId, $id);
-
-        // Buka semua file yang dibuat/diubah di VS Code sekaligus jika code CLI tersedia
-        $vscodeOpened = [];
-        if (!empty($fileChanges['created']) || !empty($fileChanges['modified'])) {
-            $codePath = self::resolveVsCodeCli();
-            if ($codePath !== null) {
-                $filesToOpen = array_values(array_unique(array_merge($fileChanges['created'], $fileChanges['modified'])));
-                $absPaths = [];
-                $relOpened = [];
-                foreach ($filesToOpen as $relPath) {
-                    $absPath = $projectRoot . DIRECTORY_SEPARATOR . $relPath;
-                    if (is_file($absPath)) {
-                        $absPaths[] = $absPath;
-                        $relOpened[] = $relPath;
-                    }
-                }
-                if (!empty($absPaths)) {
-                    $launch = self::launchVsCodeFiles($codePath, $absPaths);
-                    if ($launch['ok']) {
-                        $vscodeOpened = $relOpened;
-                    }
-                }
-            }
-        }
+        $queued = TaskRunnerService::enqueueOrStart($id, (int) $user['id'], $autoQa);
 
         Response::ok([
-            'task_id'          => $id,
-            'status'           => 'Completed',
-            'output_result'    => $outputText,
-            'executor'         => 'hermes',
-            'model_used'       => $res['model_used'],
-            'session_id'       => $res['session_id'],
-            'tokens'           => $res['total_tokens'],
-            'latency_ms'       => $res['latency_ms'],
-            'file_changes'     => $fileChanges,
-            'terminal_runs'    => $terminalRuns,
-            'vscode_available' => self::resolveVsCodeCli() !== null,
-            'vscode_opened'    => $vscodeOpened,
-        ], 'Task berhasil dijalankan oleh ' . $emp['name'] . ' (Hermes)');
+            'task_id' => $id,
+            'status' => $queued['status'],
+            'queued' => $queued['queued'],
+            'async' => true,
+            'executor' => 'hermes',
+        ], $queued['queued']
+            ? "Task masuk antrean untuk {$emp['name']} (Hermes)."
+            : "Task mulai dijalankan di background oleh {$emp['name']} (Hermes).");
     }
 
     public static function cancel(array $params): void
@@ -327,9 +199,9 @@ final class TaskController
      * Mengabaikan node_modules, .git, storage/logs, dan artefak build.
      * @return array<string, string>
      */
-    private static function snapshotProjectFiles(string $root): array
+    public static function snapshotProjectFiles(string $root): array
     {
-        $skip = ['node_modules', '.git', 'storage' . DIRECTORY_SEPARATOR . 'logs', 'storage' . DIRECTORY_SEPARATOR . 'ai_office.sqlite', '.playwright-mcp', 'tsconfig.tsbuildinfo'];
+        $skip = ['node_modules', '.git', 'storage' . DIRECTORY_SEPARATOR . 'logs', 'storage' . DIRECTORY_SEPARATOR . 'task_runs', 'storage' . DIRECTORY_SEPARATOR . 'ai_office.sqlite', '.playwright-mcp', 'tsconfig.tsbuildinfo'];
         $map  = [];
         try {
             $it = new RecursiveIteratorIterator(
@@ -361,7 +233,7 @@ final class TaskController
      * @param array<string,string> $after
      * @return array{created:string[], modified:string[], deleted:string[]}
      */
-    private static function diffSnapshots(array $before, array $after): array
+    public static function diffSnapshots(array $before, array $after): array
     {
         $created  = [];
         $modified = [];
@@ -415,7 +287,7 @@ final class TaskController
      * @param string[] $absPaths
      * @return array{ok:bool, error:string}
      */
-    private static function launchVsCodeFiles(string $codePath, array $absPaths): array
+    public static function launchVsCodeFiles(string $codePath, array $absPaths): array
     {
         if (empty($absPaths)) {
             return ['ok' => true, 'error' => ''];
@@ -443,7 +315,7 @@ final class TaskController
     }
 
     /** Bangun blok Markdown ringkasan perintah terminal yang dijalankan Hermes. */
-    private static function buildTerminalSummary(array $terminalRuns): string
+    public static function buildTerminalSummary(array $terminalRuns): string
     {
         if (empty($terminalRuns)) {
             return '';
@@ -468,7 +340,7 @@ final class TaskController
     }
 
     /** Bangun blok Markdown ringkasan perubahan file. */
-    private static function buildChangeSummary(array $fileChanges): string
+    public static function buildChangeSummary(array $fileChanges): string
     {
         $lines = [];
         if (!empty($fileChanges['created'])) {
@@ -499,7 +371,7 @@ final class TaskController
      * Cari executable `code` VS Code CLI di lingkungan Windows.
      * Hanya mengizinkan path di instalasi resmi VS Code atau PATH system.
      */
-    private static function resolveVsCodeCli(): ?string
+    public static function resolveVsCodeCli(): ?string
     {
         $candidates = [];
         $local = getenv('LOCALAPPDATA') ?: '';

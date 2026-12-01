@@ -277,6 +277,7 @@ final class HermesService
                 $toolCalls[] = [
                     'name' => $toolName,
                     'tool_call_id' => $callId,
+                    'input' => $input,
                     'is_error' => $isError,
                     'duration_ms' => $duration,
                 ];

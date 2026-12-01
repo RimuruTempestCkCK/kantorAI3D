@@ -718,4 +718,23 @@ body { font-family: 'Plus Jakarta Sans', system-ui, sans-serif; overflow: hidden
 .ko-task-box.err { background: #fff1f4; border-color: #f0c0cd; color: #8d1f3d; }
 .ko-task-box pre { margin: 4px 0 0; white-space: pre-wrap; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .ko-task-empty { color: #6a6380; font-size: .875rem; padding: 8px 2px; }
+.ko-studio-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.ko-studio-tabs button { border: 1px solid #d8cbbc; background: #fff; color: #3e3360; padding: 7px 12px; border-radius: 10px; font: 600 .8125rem/1 inherit; cursor: pointer; }
+.ko-studio-tabs button.active { background: #271b3f; color: #fff; border-color: #271b3f; }
+.ko-check-row { display: flex; align-items: center; gap: 6px; font-size: .78rem; color: #3e3360; cursor: pointer; }
+.ko-qa-line { font-size: .78rem; margin-top: 4px; }
+.ko-file-actions { display: grid; gap: 6px; margin-top: 6px; }
+.ko-file-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px; background: #fff; border: 1px solid #e5dace; }
+.ko-file-chip code { flex: 1; font-size: .75rem; word-break: break-all; }
+.ko-file-chip button { border: 0; border-radius: 7px; padding: 4px 8px; background: #271b3f; color: #fff; font-size: .72rem; font-weight: 600; cursor: pointer; }
+.ko-ws-grid { display: grid; grid-template-columns: minmax(260px, .95fr) minmax(320px, 1.3fr); gap: 12px; }
+@media (max-width: 900px) { .ko-ws-grid { grid-template-columns: 1fr; } }
+.ko-diff-wrap, .ko-tl-wrap { display: grid; gap: 10px; }
+.ko-diff-view { max-height: 56vh; overflow: auto; border-radius: 10px; border: 1px solid #d8cbbc; background: #1a1625; color: #ece6f8; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 8px 0; }
+.ko-diff-line { padding: 1px 12px; white-space: pre-wrap; word-break: break-word; }
+.ko-diff-line.add { background: rgb(34 197 94 / 0.18); color: #bbf7d0; }
+.ko-diff-line.del { background: rgb(239 68 68 / 0.18); color: #fecaca; }
+.ko-diff-line.hdr { background: rgb(56 189 248 / 0.14); color: #bae6fd; font-weight: 600; }
+.ko-tl-list { display: grid; gap: 8px; max-height: 58vh; overflow: auto; }
+.ko-tl-item { background: #fff; border: 1px solid #e5dace; border-radius: 10px; padding: 9px 11px; font-size: .8125rem; display: grid; gap: 4px; }
 @media (max-width: 640px) { .ko-hud-right { gap: 6px; } .ko-task-btn { padding: 8px 10px; } .ko-clock b { font-size: 2rem; } .ko-task-overlay { padding: 8px; } }

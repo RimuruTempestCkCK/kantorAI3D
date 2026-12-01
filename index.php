@@ -71,12 +71,15 @@ require_once $appRoot . '/Services/HermesService.php';
 require_once $appRoot . '/Services/ActivityLogger.php';
 require_once $appRoot . '/Services/ContextService.php';
 require_once $appRoot . '/Services/WorkspaceService.php';
+require_once $appRoot . '/Services/StudioService.php';
+require_once $appRoot . '/Services/TaskRunnerService.php';
 
 // Controllers
 require_once $appRoot . '/Controllers/DashboardController.php';
 require_once $appRoot . '/Controllers/EmployeeController.php';
 require_once $appRoot . '/Controllers/ProjectController.php';
 require_once $appRoot . '/Controllers/TaskController.php';
+require_once $appRoot . '/Controllers/StudioController.php';
 require_once $appRoot . '/Controllers/ManagerController.php';
 require_once $appRoot . '/Controllers/ChatController.php';
 require_once $appRoot . '/Controllers/MemoryController.php';
@@ -136,6 +139,12 @@ $router->post('/tasks/:id/assign', [TaskController::class, 'assign']);
 // AI Manager
 $router->post('/manager/plan', [ManagerController::class, 'plan']);
 $router->post('/manager/projects/:id/evaluate', [ManagerController::class, 'evaluateProject']);
+$router->post('/manager/projects/:id/run-workflow', [ManagerController::class, 'runWorkflow']);
+
+// Studio (Workspace Viewer & Diff Viewer)
+$router->get('/studio/workspace', [StudioController::class, 'workspace']);
+$router->get('/studio/file', [StudioController::class, 'previewFile']);
+$router->get('/studio/diff', [StudioController::class, 'diff']);
 
 // AI Chat
 $router->get('/conversations', [ChatController::class, 'listConversations']);

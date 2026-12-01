@@ -20,7 +20,7 @@ function roomFor(emp: Employee, i: number) {
 }
 
 export function activeTaskForEmployee(tasks: Task[], empId: number): Task | undefined {
-  const active = tasks.filter((t) => Number(t.assigned_employee_id) === Number(empId) && (t.status === 'In Progress' || t.status === 'Planning'));
+  const active = tasks.filter((t) => Number(t.assigned_employee_id) === Number(empId) && (t.status === 'In Progress' || t.status === 'Planning' || t.status === 'Queued'));
   return active.sort((a, b) => Number(b.id) - Number(a.id))[0];
 }
 
@@ -35,10 +35,21 @@ export function mapEmployeesToDesks(employees: Employee[], tasks: Task[]): DeskS
     const urgent: string[] = [];
     const waiting: string[] = [];
 
-    if (task) {
+    if (emp.status === 'thinking') {
+      const label = clip(emp.current_task_label || 'Menyusun rencana…', 42);
+      doing = { activity: 'belajar', label };
+      bubble = clip(emp.current_task_label || 'Menyusun rencana…', 90);
+    } else if (emp.status === 'reviewing') {
+      const label = clip(emp.current_task_label || 'Review Auto QA…', 42);
+      doing = { activity: 'laporan', label };
+      bubble = clip(emp.current_task_label || 'Review Auto QA…', 90);
+    } else if (task && (task.status === 'In Progress' || task.status === 'Planning')) {
       const label = clip(task.title || 'Mengerjakan task...', 42);
       doing = { activity: 'kerja', label };
       bubble = clip(task.title || 'Mengerjakan task...', 90);
+    } else if (task && task.status === 'Queued') {
+      doing = { activity: 'siaga', label: 'Antrean task…' };
+      waiting.push(clip(task.title, 48));
     } else if (emp.status === 'error') {
       doing = { activity: 'siaga', label: 'Error' };
       urgent.push('Butuh perhatian');
@@ -60,6 +71,9 @@ export function mapEmployeesToDesks(employees: Employee[], tasks: Task[]): DeskS
   });
 }
 
-export function hasActiveTask(tasks: Task[]) {
-  return tasks.some((t) => t.status === 'In Progress' || t.status === 'Planning');
+export function hasActiveTask(tasks: Task[], employees: Employee[] = []) {
+  if (tasks.some((t) => t.status === 'In Progress' || t.status === 'Planning' || t.status === 'Queued')) {
+    return true;
+  }
+  return employees.some((e) => e.status === 'working' || e.status === 'thinking' || e.status === 'reviewing');
 }

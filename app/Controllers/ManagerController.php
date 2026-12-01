@@ -39,11 +39,13 @@ final class ManagerController
             . "      \"title\": \"Judul task singkat\",\n"
             . "      \"description\": \"Instruksi detail untuk AI Employee\",\n"
             . "      \"employee_slug\": \"ai-researcher\",\n"
+            . "      \"reason\": \"Alasan singkat memilih agent ini\",\n"
+            . "      \"requires_approval\": false,\n"
             . "      \"priority\": \"High\"\n"
             . "    }\n"
             . "  ]\n"
             . "}\n"
-            . "Gunakan hanya employee_slug dari daftar di atas. Priority harus salah satu dari: Low, Medium, High, Critical.";
+            . "Gunakan hanya employee_slug dari daftar di atas. Set requires_approval=true hanya jika task berisiko tinggi/destruktif. Priority harus salah satu dari: Low, Medium, High, Critical.";
 
         $prompt = "Instruksi Pemilik Kantor:\n\"{$instruction}\"";
         if ($contextBlock !== '') {
@@ -51,7 +53,7 @@ final class ManagerController
         }
 
         if ($manager) {
-            $pdo->prepare("UPDATE ai_employees SET status = 'working', current_task_label = 'Menyusun rencana kerja...' WHERE id = ?")
+            $pdo->prepare("UPDATE ai_employees SET status = 'thinking', current_task_label = 'Menyusun rencana kerja...' WHERE id = ?")
                 ->execute([(int) $manager['id']]);
         }
 
@@ -111,17 +113,39 @@ final class ManagerController
             $step = isset($t['step_order']) ? (int) $t['step_order'] : ($idx + 1);
             $title = mb_substr((string) $t['title'], 0, 220);
             $desc = (string) ($t['description'] ?? '');
+            $reason = trim((string) ($t['reason'] ?? ''));
+            $requiresApproval = !empty($t['requires_approval']);
+            $fullDesc = $reason !== '' ? ($desc . "\n\n[Alasan Penugasan Andre]: " . $reason) : $desc;
 
-            $insTask->execute([$projectId, $title, $desc, $empId, (int) $user['id'], $step, $prio, 'Pending', $instruction]);
+            $insTask->execute([$projectId, $title, $fullDesc, $empId, (int) $user['id'], $step, $prio, 'Pending', $instruction]);
             $tid = (int) $pdo->lastInsertId();
             if ($empId) {
                 $assignedMemberIds[$empId] = true;
+            }
+            if ($requiresApproval) {
+                $pdo->prepare(
+                    'INSERT INTO approval_requests (requested_by_user_id, requested_by_employee_id, project_id, task_id, action_type, target_type, target_id, title, description, status)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                )->execute([
+                    (int) $user['id'],
+                    $manager ? (int) $manager['id'] : null,
+                    $projectId,
+                    $tid,
+                    'task_execution',
+                    'task',
+                    (string) $tid,
+                    "Persetujuan Task: {$title}",
+                    $reason !== '' ? $reason : $desc,
+                    'Pending',
+                ]);
             }
             $createdTasks[] = [
                 'id' => $tid,
                 'step_order' => $step,
                 'title' => $title,
                 'description' => $desc,
+                'reason' => $reason,
+                'requires_approval' => $requiresApproval,
                 'assigned_employee_id' => $empId,
                 'employee_slug' => $slug,
                 'priority' => $prio,
@@ -211,5 +235,61 @@ final class ManagerController
 
         ActivityLogger::log('manager_report_generated', "AI Manager membuat laporan akhir untuk proyek '{$project['name']}'.", (int) $user['id'], $manager ? (int) $manager['id'] : null, $projectId);
         Response::ok(['report' => $res['text']], 'Laporan akhir AI Manager selesai.');
+    }
+
+    /**
+     * POST /api/manager/projects/:id/run-workflow
+     * Memasukkan semua task Pending dalam proyek ke antrean eksekusi sekuensial,
+     * melewati task yang masih menunggu approval.
+     */
+    public static function runWorkflow(array $params): void
+    {
+        $user = Auth::requireAuth();
+        $projectId = (int) ($params['id'] ?? 0);
+        $pdo = Database::connection();
+
+        $pStmt = $pdo->prepare('SELECT id, name FROM projects WHERE id = ? AND deleted_at IS NULL LIMIT 1');
+        $pStmt->execute([$projectId]);
+        $project = $pStmt->fetch();
+        if (!$project) {
+            Response::error('Proyek tidak ditemukan.', 404);
+        }
+
+        $tStmt = $pdo->prepare(
+            "SELECT t.id, t.title, t.assigned_employee_id
+             FROM tasks t
+             WHERE t.project_id = ? AND t.status = 'Pending' AND t.deleted_at IS NULL
+             ORDER BY t.step_order ASC, t.id ASC"
+        );
+        $tStmt->execute([$projectId]);
+        $pendingTasks = $tStmt->fetchAll();
+
+        $queuedIds = [];
+        $skippedApproval = [];
+
+        foreach ($pendingTasks as $t) {
+            $tid = (int) $t['id'];
+            if (empty($t['assigned_employee_id'])) {
+                continue;
+            }
+            $appStmt = $pdo->prepare("SELECT id FROM approval_requests WHERE task_id = ? AND status = 'Pending' LIMIT 1");
+            $appStmt->execute([$tid]);
+            if ($appStmt->fetchColumn()) {
+                $skippedApproval[] = $tid;
+                continue;
+            }
+            TaskRunnerService::enqueueOrStart($tid, (int) $user['id'], true);
+            $queuedIds[] = $tid;
+        }
+
+        ActivityLogger::log('workflow_started', "Workflow proyek '{$project['name']}' dijalankan (" . count($queuedIds) . " task masuk antrean).", (int) $user['id'], null, $projectId);
+
+        Response::ok([
+            'project_id' => $projectId,
+            'queued_task_ids' => $queuedIds,
+            'skipped_approval_ids' => $skippedApproval,
+        ], count($queuedIds) > 0
+            ? count($queuedIds) . ' task masuk antrean eksekusi sekuensial.'
+            : 'Tidak ada task Pending yang siap dijalankan.');
     }
 }

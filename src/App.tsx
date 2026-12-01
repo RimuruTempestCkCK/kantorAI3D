@@ -57,14 +57,14 @@ export default function App() {
     const clear = () => { if (pollRef.current) { window.clearInterval(pollRef.current); pollRef.current = null; } };
     const start = () => {
       clear();
-      const active = hasActiveTask(tasks);
+      const active = hasActiveTask(tasks, employees);
       if (!active || document.visibilityState !== 'visible') return;
-      pollRef.current = window.setInterval(() => { if (document.visibilityState === 'visible') void loadAll(); }, 5000);
+      pollRef.current = window.setInterval(() => { if (document.visibilityState === 'visible') void loadAll(); }, 3000);
     };
     start();
     document.addEventListener('visibilitychange', start);
     return () => { clear(); document.removeEventListener('visibilitychange', start); };
-  }, [tasks, loadAll]);
+  }, [tasks, employees, loadAll]);
 
   const desks = useMemo(() => mapEmployeesToDesks(employees, tasks), [employees, tasks]);
   const board = useMemo(() => missionBoard(desks), [desks]);
