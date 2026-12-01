@@ -246,19 +246,25 @@ final class TaskController
 
         ActivityLogger::log('ai_execution_completed', "{$emp['name']} menyelesaikan task '{$task['title']}' via Hermes.", (int) $user['id'], $empId, $projectId, $id);
 
-        // Buka file yang diubah di VS Code jika code CLI tersedia dan ada file changes
+        // Buka semua file yang dibuat/diubah di VS Code sekaligus jika code CLI tersedia
         $vscodeOpened = [];
         if (!empty($fileChanges['created']) || !empty($fileChanges['modified'])) {
             $codePath = self::resolveVsCodeCli();
             if ($codePath !== null) {
-                $filesToOpen = array_merge($fileChanges['created'], $fileChanges['modified']);
-                foreach (array_slice($filesToOpen, 0, 5) as $relPath) {
+                $filesToOpen = array_values(array_unique(array_merge($fileChanges['created'], $fileChanges['modified'])));
+                $absPaths = [];
+                $relOpened = [];
+                foreach ($filesToOpen as $relPath) {
                     $absPath = $projectRoot . DIRECTORY_SEPARATOR . $relPath;
                     if (is_file($absPath)) {
-                        $launch = self::launchVsCodeFile($codePath, $absPath);
-                        if ($launch['ok']) {
-                            $vscodeOpened[] = $relPath;
-                        }
+                        $absPaths[] = $absPath;
+                        $relOpened[] = $relPath;
+                    }
+                }
+                if (!empty($absPaths)) {
+                    $launch = self::launchVsCodeFiles($codePath, $absPaths);
+                    if ($launch['ok']) {
+                        $vscodeOpened = $relOpened;
                     }
                 }
             }
@@ -395,7 +401,7 @@ final class TaskController
             Response::error('VS Code CLI (code) tidak tersedia di environment ini.', 503);
         }
 
-        $launch = self::launchVsCodeFile($codePath, $absPath);
+        $launch = self::launchVsCodeFiles($codePath, [$absPath]);
         if (!$launch['ok']) {
             Response::error('Gagal membuka file di VS Code: ' . $launch['error'], 500);
         }
@@ -404,14 +410,19 @@ final class TaskController
     }
 
     /**
-     * Jalankan `code -r <absPath>` secara aman meski path mengandung spasi (Windows).
+     * Jalankan `code -r <file1> <file2> ...` sekaligus secara aman meski path mengandung spasi (Windows).
      *
+     * @param string[] $absPaths
      * @return array{ok:bool, error:string}
      */
-    private static function launchVsCodeFile(string $codePath, string $absPath): array
+    private static function launchVsCodeFiles(string $codePath, array $absPaths): array
     {
+        if (empty($absPaths)) {
+            return ['ok' => true, 'error' => ''];
+        }
+        $cmd = array_merge([$codePath, '-r'], array_values($absPaths));
         $proc = @proc_open(
-            [$codePath, '-r', $absPath],
+            $cmd,
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes
         );
