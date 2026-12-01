@@ -1,5 +1,6 @@
 node_modules/
 .env
 storage/logs/
+storage/task_runs/
 storage/ai_office.sqlite
 .playwright-mcp/

@@ -236,10 +236,12 @@ final class TaskRunnerService
             if ($changeSummary !== '') {
                 $errDetail .= "\n\n" . $changeSummary;
             }
-            $pdo->prepare("UPDATE tasks SET status = 'Failed', error_message = ? WHERE id = ?")
-                ->execute([mb_substr($errDetail, 0, 4000), $taskId]);
-            $pdo->prepare("UPDATE ai_employees SET status = 'error', current_task_label = ? WHERE id = ?")
-                ->execute(['Gagal: ' . mb_substr((string) $res['error'], 0, 120), $empId]);
+            self::runInTransaction($pdo, static function () use ($pdo, $errDetail, $taskId, $res, $empId): void {
+                $pdo->prepare("UPDATE tasks SET status = 'Failed', error_message = ? WHERE id = ?")
+                    ->execute([mb_substr($errDetail, 0, 4000), $taskId]);
+                $pdo->prepare("UPDATE ai_employees SET status = 'error', current_task_label = ? WHERE id = ?")
+                    ->execute(['Gagal: ' . mb_substr((string) $res['error'], 0, 120), $empId]);
+            });
             ActivityLogger::log('ai_execution_failed', "Task '{$task['title']}' gagal (Hermes): {$res['error']}", $userId, $empId, $projectId, $taskId);
 
             StudioService::updateRunMeta($taskId, [
@@ -303,10 +305,12 @@ final class TaskRunnerService
         // Jika Auto QA gagal, task tidak boleh diklaim Completed
         if ($qaResult['ran'] && !$qaResult['ok']) {
             $qaErr = "Pemeriksaan Auto QA gagal:\n\n" . $qaResult['summary_md'];
-            $pdo->prepare("UPDATE tasks SET status = 'Failed', output_result = ?, error_message = ? WHERE id = ?")
-                ->execute([$outputText, mb_substr($qaErr, 0, 4000), $taskId]);
-            $pdo->prepare("UPDATE ai_employees SET status = 'error', current_task_label = 'QA Gagal' WHERE id = ?")
-                ->execute([$empId]);
+            self::runInTransaction($pdo, static function () use ($pdo, $outputText, $qaErr, $taskId, $empId): void {
+                $pdo->prepare("UPDATE tasks SET status = 'Failed', output_result = ?, error_message = ? WHERE id = ?")
+                    ->execute([$outputText, mb_substr($qaErr, 0, 4000), $taskId]);
+                $pdo->prepare("UPDATE ai_employees SET status = 'error', current_task_label = 'QA Gagal' WHERE id = ?")
+                    ->execute([$empId]);
+            });
             ActivityLogger::log('ai_execution_failed', "Task '{$task['title']}' gagal pada tahap Auto QA.", $userId, $empId, $projectId, $taskId);
 
             StudioService::updateRunMeta($taskId, [
@@ -329,10 +333,12 @@ final class TaskRunnerService
         }
 
         // Berhasil Completed
-        $pdo->prepare("UPDATE tasks SET status = 'Completed', output_result = ?, completed_at = CURRENT_TIMESTAMP WHERE id = ?")
-            ->execute([$outputText, $taskId]);
-        $pdo->prepare("UPDATE ai_employees SET status = 'idle', current_task_label = 'Selesai mengerjakan task', tasks_completed = tasks_completed + 1 WHERE id = ?")
-            ->execute([$empId]);
+        self::runInTransaction($pdo, static function () use ($pdo, $outputText, $taskId, $empId): void {
+            $pdo->prepare("UPDATE tasks SET status = 'Completed', output_result = ?, completed_at = CURRENT_TIMESTAMP WHERE id = ?")
+                ->execute([$outputText, $taskId]);
+            $pdo->prepare("UPDATE ai_employees SET status = 'idle', current_task_label = 'Selesai mengerjakan task', tasks_completed = tasks_completed + 1 WHERE id = ?")
+                ->execute([$empId]);
+        });
 
         $verStmt = $pdo->prepare('SELECT COALESCE(MAX(version), 0) + 1 FROM task_outputs WHERE task_id = ?');
         $verStmt->execute([$taskId]);
@@ -444,6 +450,25 @@ final class TaskRunnerService
             return false;
         }
         return @file_exists('/proc/' . $pid);
+    }
+
+    private static function runInTransaction(\PDO $pdo, callable $fn): void
+    {
+        $started = !$pdo->inTransaction();
+        if ($started) {
+            $pdo->beginTransaction();
+        }
+        try {
+            $fn();
+            if ($started && $pdo->inTransaction()) {
+                $pdo->commit();
+            }
+        } catch (Throwable $e) {
+            if ($started && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
     }
 
     private static function resolvePhpCli(): string
