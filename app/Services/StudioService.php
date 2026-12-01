@@ -393,6 +393,21 @@ final class StudioService
             ];
         }
 
+        if (!empty($phpFiles)) {
+            $smokeCode = "require 'app/config/config.php'; Config::load('.env'); require 'app/Core/Database.php'; require 'app/Services/HermesService.php'; Database::connection(); echo json_encode(HermesService::status());";
+            $smoke = self::execProcess([PHP_BINARY, '-r', $smokeCode], $root, 20);
+            if ($smoke['exit_code'] !== 0) {
+                $allOk = false;
+            }
+            $checks[] = [
+                'command' => 'php -r (bootstrap & DB smoke check)',
+                'exit_code' => $smoke['exit_code'],
+                'output' => mb_substr(trim($smoke['stdout'] . "\n" . $smoke['stderr']), 0, 800),
+                'duration_ms' => $smoke['duration_ms'],
+                'ok' => $smoke['exit_code'] === 0,
+            ];
+        }
+
         if ($needsFrontendBuild) {
             $npmCmd = PHP_OS_FAMILY === 'Windows' ? ['cmd', '/c', 'npm', 'run', 'build'] : ['npm', 'run', 'build'];
             $res = self::execProcess($npmCmd, $root, 120);

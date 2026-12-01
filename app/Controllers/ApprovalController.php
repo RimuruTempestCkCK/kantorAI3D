@@ -89,10 +89,15 @@ final class ApprovalController
                 $pdo->prepare('UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([(int) $req['target_id']]);
             } elseif ($req['action_type'] === 'delete_workspace_file' && $req['target_type'] === 'workspace_file') {
                 $pdo->prepare('UPDATE workspace_files SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([(int) $req['target_id']]);
+            } elseif ($req['action_type'] === 'task_execution' && $req['target_type'] === 'task') {
+                TaskRunnerService::enqueueOrStart((int) $req['target_id'], (int) $user['id'], true);
             }
-            ActivityLogger::log('approval_accepted', "Approval #{$id} ({$req['title']}) DISETUJUI.", (int) $user['id'], null, $req['project_id'] ? (int) $req['project_id'] : null);
+            ActivityLogger::log('approval_accepted', "Approval #{$id} ({$req['title']}) DISETUJUI.", (int) $user['id'], null, $req['project_id'] ? (int) $req['project_id'] : null, $req['task_id'] ? (int) $req['task_id'] : null);
         } else {
-            ActivityLogger::log('approval_rejected', "Approval #{$id} ({$req['title']}) DITOLAK.", (int) $user['id'], null, $req['project_id'] ? (int) $req['project_id'] : null);
+            if ($req['action_type'] === 'task_execution' && $req['target_type'] === 'task') {
+                $pdo->prepare("UPDATE tasks SET status = 'Cancelled' WHERE id = ? AND status = 'Pending'")->execute([(int) $req['target_id']]);
+            }
+            ActivityLogger::log('approval_rejected', "Approval #{$id} ({$req['title']}) DITOLAK.", (int) $user['id'], null, $req['project_id'] ? (int) $req['project_id'] : null, $req['task_id'] ? (int) $req['task_id'] : null);
         }
 
         Response::ok(['id' => $id, 'status' => $decision], "Permintaan approval {$decision}.");

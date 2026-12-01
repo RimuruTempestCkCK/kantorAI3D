@@ -101,3 +101,27 @@ export interface DiffResult {
   source: 'git' | 'snapshot';
   exists_on_disk: boolean;
 }
+
+export interface ApprovalItem {
+  id: number;
+  project_id?: number | null;
+  task_id?: number | null;
+  action_type: string;
+  target_type: string;
+  target_id: string;
+  title: string;
+  description?: string | null;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  created_at: string;
+  employee_name?: string | null;
+}
+
+export interface MemoryItem {
+  id: number;
+  category: string;
+  title: string;
+  content: string;
+  is_active: number | boolean;
+  created_at: string;
+  project_name?: string | null;
+}

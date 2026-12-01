@@ -328,6 +328,43 @@ final class TaskRunnerService
                 'latency_ms' => $res['latency_ms'] ?? 0,
             ]);
 
+            // Auto-Fix Feedback Loop terbatas (maks 1x percobaan perbaikan otomatis)
+            $fixAttempt = (int) ($meta['qa_fix_attempt'] ?? 0);
+            if ($fixAttempt < 1) {
+                $fixTitle = mb_substr('[Auto-Fix QA] ' . $task['title'], 0, 220);
+                $fixDesc = "Task sebelumnya (#{$taskId}) gagal pada pemeriksaan Auto QA.\n\n"
+                    . "Perbaiki error berikut tanpa merusak fitur yang sudah ada:\n\n"
+                    . mb_substr($qaResult['summary_md'], 0, 2500);
+                $insFix = $pdo->prepare(
+                    'INSERT INTO tasks (project_id, parent_task_id, title, description, assigned_employee_id, created_by_user_id, created_by_manager, step_order, priority, status, input_data)
+                     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)'
+                );
+                $insFix->execute([
+                    $projectId,
+                    $taskId,
+                    $fixTitle,
+                    $fixDesc,
+                    $empId,
+                    $userId,
+                    ((int) ($task['step_order'] ?? 1)) + 1,
+                    $task['priority'] ?? 'High',
+                    'Pending',
+                    $task['input_data'] ?? null,
+                ]);
+                $fixTaskId = (int) $pdo->lastInsertId();
+                StudioService::saveRunMeta($fixTaskId, [
+                    'task_id' => $fixTaskId,
+                    'user_id' => $userId,
+                    'auto_qa' => true,
+                    'qa_fix_attempt' => $fixAttempt + 1,
+                    'parent_task_id' => $taskId,
+                    'state' => 'queued',
+                ]);
+                ActivityLogger::log('qa_auto_fix_triggered', "Auto-fix QA dibuat (#{$fixTaskId}) untuk memperbaiki task #{$taskId}.", $userId, $empId, $projectId, $fixTaskId);
+                self::enqueueOrStart($fixTaskId, $userId, true);
+                return;
+            }
+
             self::triggerNextQueued($userId);
             return;
         }

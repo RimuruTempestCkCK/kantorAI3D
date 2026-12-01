@@ -1,8 +1,8 @@
 ﻿import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiFetch } from './api';
-import type { ActivityLogItem, DiffResult, Employee, FilePreviewResult, Task, WorkspaceItem } from './backendTypes';
+import type { ActivityLogItem, ApprovalItem, DiffResult, Employee, FilePreviewResult, MemoryItem, Task, WorkspaceItem } from './backendTypes';
 
-type StudioTab = 'tasks' | 'workspace' | 'diff' | 'timeline' | 'manager';
+type StudioTab = 'tasks' | 'workspace' | 'diff' | 'timeline' | 'manager' | 'approvals' | 'context';
 type DiffMode = 'unified' | 'original' | 'modified';
 
 const PRIORITY = ['Low', 'Medium', 'High', 'Critical'];
@@ -47,6 +47,11 @@ export default function TaskPanel({ employees, tasks, onRefresh, notify, onClose
   const [mgrPlan, setMgrPlan] = useState<{ project_id: number; project_title?: string; project_summary?: string; tasks: Array<Record<string, any>> } | null>(null);
   const [mgrReport, setMgrReport] = useState<string>('');
 
+  // Approvals & Context state
+  const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [memForm, setMemForm] = useState({ category: 'project', title: '', content: '' });
+
   const activeEmployees = useMemo(() => employees.filter((e) => Number(e.is_active) !== 0), [employees]);
   const selected = useMemo(() => tasks.find((t) => Number(t.id) === Number(selectedId)) || null, [tasks, selectedId]);
 
@@ -86,8 +91,24 @@ export default function TaskPanel({ employees, tasks, onRefresh, notify, onClose
     } catch (e: any) { notify(e.message || 'Gagal memuat Activity Timeline', true); }
   }, [notify]);
 
+  const loadApprovals = useCallback(async () => {
+    try {
+      const r = await apiFetch<ApprovalItem[]>('/approvals');
+      setApprovals(r.data || []);
+    } catch (e: any) { notify(e.message || 'Gagal memuat daftar approval', true); }
+  }, [notify]);
+
+  const loadMemories = useCallback(async () => {
+    try {
+      const r = await apiFetch<MemoryItem[]>('/memories');
+      setMemories(r.data || []);
+    } catch (e: any) { notify(e.message || 'Gagal memuat memori proyek', true); }
+  }, [notify]);
+
   useEffect(() => { if (tab === 'workspace') void loadWorkspace(); }, [tab, loadWorkspace]);
   useEffect(() => { if (tab === 'timeline') void loadTimeline(); }, [tab, loadTimeline]);
+  useEffect(() => { if (tab === 'approvals') void loadApprovals(); }, [tab, loadApprovals]);
+  useEffect(() => { if (tab === 'context') void loadMemories(); }, [tab, loadMemories]);
 
   async function run(key: string, fn: () => Promise<void>) {
     setBusy((p) => ({ ...p, [key]: true }));
@@ -196,6 +217,34 @@ export default function TaskPanel({ employees, tasks, onRefresh, notify, onClose
     });
   };
 
+  const decideApproval = (id: number, decision: 'Approved' | 'Rejected') => run(`app-${id}`, async () => {
+    const r = await apiFetch(`/approvals/${id}/decide`, { method: 'POST', body: JSON.stringify({ decision }) });
+    notify(r.message || `Approval ${decision}.`);
+    await loadApprovals();
+  });
+
+  const createMemory = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!memForm.title.trim() || !memForm.content.trim()) return;
+    return run('mem-create', async () => {
+      await apiFetch('/memories', { method: 'POST', body: JSON.stringify(memForm) });
+      setMemForm({ category: 'project', title: '', content: '' });
+      notify('Aturan/memori proyek disimpan.');
+      await loadMemories();
+    });
+  };
+
+  const toggleMemory = (m: MemoryItem) => run(`mem-tog-${m.id}`, async () => {
+    await apiFetch(`/memories/${m.id}`, { method: 'PUT', body: JSON.stringify({ is_active: Number(m.is_active) ? 0 : 1 }) });
+    await loadMemories();
+  });
+
+  const deleteMemory = (id: number) => run(`mem-del-${id}`, async () => {
+    await apiFetch(`/memories/${id}`, { method: 'DELETE' });
+    notify('Memori dihapus.');
+    await loadMemories();
+  });
+
   const shown = detail || selected;
   const shownOutput = detail?.output_result || shown?.output_result || '';
   const changedFiles = useMemo(() => {
@@ -220,6 +269,8 @@ export default function TaskPanel({ employees, tasks, onRefresh, notify, onClose
             <button type="button" className={tab === 'diff' ? 'active' : ''} onClick={() => setTab('diff')}>Diff</button>
             <button type="button" className={tab === 'timeline' ? 'active' : ''} onClick={() => setTab('timeline')}>Timeline</button>
             <button type="button" className={tab === 'manager' ? 'active' : ''} onClick={() => setTab('manager')}>AI Manager</button>
+            <button type="button" className={tab === 'approvals' ? 'active' : ''} onClick={() => setTab('approvals')}>Approvals</button>
+            <button type="button" className={tab === 'context' ? 'active' : ''} onClick={() => setTab('context')}>Context</button>
           </div>
           <div className="ko-task-head-actions">
             <button type="button" onClick={onClose}>Tutup</button>
@@ -409,6 +460,67 @@ export default function TaskPanel({ employees, tasks, onRefresh, notify, onClose
                 ))}
                 {mgrReport && <div className="ko-task-box"><div className="ko-task-label">Laporan Akhir Andre</div><pre>{mgrReport}</pre></div>}
               </>}
+            </div>
+          </div>
+        )}
+
+        {tab === 'approvals' && (
+          <div className="ko-tl-wrap">
+            <div className="ko-task-row">
+              <span className="ko-task-label">Human-in-the-Loop: Persetujuan task berisiko tinggi</span>
+              <button type="button" style={{ flex: '0 0 auto' }} onClick={() => void loadApprovals()}>Refresh</button>
+            </div>
+            <div className="ko-tl-list">
+              {approvals.map((ap) => (
+                <div key={ap.id} className="ko-tl-item">
+                  <div className="ko-task-item-top">
+                    <b>{ap.title}</b>
+                    <span className={`ko-badge ${ap.status === 'Approved' ? 'ok' : ap.status === 'Rejected' ? 'err' : 'warn'}`}>{ap.status}</span>
+                  </div>
+                  {ap.description && <div className="ko-task-item-sub">{ap.description}</div>}
+                  <div className="ko-task-item-sub">{ap.action_type} · {fmt(ap.created_at)}</div>
+                  {ap.status === 'Pending' && (
+                    <div className="ko-task-row" style={{ marginTop: 4 }}>
+                      <button type="button" onClick={() => decideApproval(ap.id, 'Approved')} disabled={!!busy[`app-${ap.id}`]}>Approve & Jalankan</button>
+                      <button type="button" className="danger" onClick={() => decideApproval(ap.id, 'Rejected')} disabled={!!busy[`app-${ap.id}`]}>Reject</button>
+                    </div>
+                  )}
+                </div>
+              ))}
+              {!approvals.length && <div className="ko-task-empty">Tidak ada permintaan approval.</div>}
+            </div>
+          </div>
+        )}
+
+        {tab === 'context' && (
+          <div className="ko-ws-grid">
+            <form className="ko-task-form" onSubmit={createMemory}>
+              <div className="ko-task-label">Tambah Aturan / Konteks Proyek (ContextService)</div>
+              <select value={memForm.category} onChange={(e) => setMemForm({ ...memForm, category: e.target.value })}>
+                <option value="project">project</option>
+                <option value="company">company</option>
+                <option value="instruction">instruction</option>
+                <option value="preference">preference</option>
+              </select>
+              <input value={memForm.title} onChange={(e) => setMemForm({ ...memForm, title: e.target.value })} placeholder="Judul aturan (mis. Standar Kode PHP)" required />
+              <textarea value={memForm.content} onChange={(e) => setMemForm({ ...memForm, content: e.target.value })} placeholder="Isi aturan atau konteks proyek untuk agent..." rows={4} required />
+              <button type="submit" disabled={!!busy['mem-create'] || !memForm.title.trim() || !memForm.content.trim()}>Simpan Konteks</button>
+            </form>
+            <div className="ko-tl-list">
+              {memories.map((m) => (
+                <div key={m.id} className="ko-tl-item">
+                  <div className="ko-task-item-top">
+                    <b>{m.title}</b>
+                    <span className={`ko-badge ${Number(m.is_active) ? 'ok' : ''}`}>{m.category} · {Number(m.is_active) ? 'Aktif' : 'Nonaktif'}</span>
+                  </div>
+                  <div>{m.content}</div>
+                  <div className="ko-task-row" style={{ marginTop: 4 }}>
+                    <button type="button" onClick={() => toggleMemory(m)} disabled={!!busy[`mem-tog-${m.id}`]}>{Number(m.is_active) ? 'Nonaktifkan' : 'Aktifkan'}</button>
+                    <button type="button" className="danger" onClick={() => deleteMemory(m.id)} disabled={!!busy[`mem-del-${m.id}`]}>Hapus</button>
+                  </div>
+                </div>
+              ))}
+              {!memories.length && <div className="ko-task-empty">Belum ada memori proyek tersimpan.</div>}
             </div>
           </div>
         )}

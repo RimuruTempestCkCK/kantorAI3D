@@ -16,5 +16,14 @@ export default defineConfig({
   build: {
     outDir: '../',
     emptyOutDir: false,
+    rolldownOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/three')) {
+            return 'three';
+          }
+        },
+      },
+    },
   },
 });
